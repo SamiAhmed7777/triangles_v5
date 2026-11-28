@@ -8,9 +8,8 @@
 >
 > - **New node deployments → use tri7d** (10 MB RAM vs ~1.5 GB; Docker image: [tridock](https://github.com/SamiAhmed7777/tridock), Raspberry Pi: [tri-pi](https://github.com/SamiAhmed7777/tri-pi))
 > - **Networks: Tor AND I2P** — tri7d dials .onion via tor SOCKS and .b32.i2p via i2p SOCKS
->   (127.0.0.1:4447); a live I2P server tunnel already serves DNS2's P2P at
->   `ztj5lcg4tgcn7lh7wlrgvmfhf42itoetwgh42doogu7w3gdhxtbq.b32.i2p:24113`. The legacy
->   client's I2P transport is carried over completely.
+>   (127.0.0.1:4447). The legacy client's I2P transport is carried over completely; live
+>   seed endpoints (Tor v3 + I2P) are listed under Network Status below.
 > - **Desktop wallets → tri7 GUI** (Windows/macOS/Linux, CI-built)
 > - **This repository** (the original C++ client, v6.2.6.7 lineage) is in maintenance mode:
 >   consensus-critical fixes only. Its test suite is green and its release pipeline
