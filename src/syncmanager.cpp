@@ -26,6 +26,11 @@ struct CSyncManager::HeaderNode
     // compute per-peer inflight for the cap. Not a hard ownership — the block
     // can be re-requested from a different peer if this one stalls.
     CNode* pnodeLastRequest = nullptr;
+    // Set when the block for this header arrived but could not be connected
+    // (parent missing) and was parked in the orphan pool. The planner must not
+    // spend a window slot re-requesting a block we already hold — what we need
+    // is its parent, which stays requestable.
+    bool fOrphaned = false;
 };
 
 namespace
@@ -342,6 +347,46 @@ void CSyncManager::BlockAccepted(const uint256& hashBlock)
         RecomputeBestHeader();
 }
 
+void CSyncManager::BlockOrphaned(const uint256& hashBlock)
+{
+    std::map<uint256, HeaderNode>::iterator mi = mapHeaders.find(hashBlock);
+    if (mi == mapHeaders.end())
+        return;
+
+    // The block arrived but its parent is missing, so it was parked in the
+    // orphan pool. We HOLD this block — it is no longer in flight. Release the
+    // slot so the window can drain; without this the header keeps fRequested
+    // true forever, g_nInFlight pins at the window cap, and QueueBlocksParallel
+    // breaks out before it can request the missing parent. That is the IBD
+    // deadlock: headers advance to tip while nBestHeight never moves.
+    if (mi->second.fRequested)
+    {
+        --g_nInFlight;
+        mi->second.fRequested = false;
+    }
+    mi->second.fOrphaned = true;
+}
+
+void CSyncManager::BlockOrphanEvicted(const uint256& hashBlock)
+{
+    std::map<uint256, HeaderNode>::iterator mi = mapHeaders.find(hashBlock);
+    if (mi == mapHeaders.end())
+        return;
+
+    // The orphan was dropped from the pool, so we no longer hold this block.
+    // Clear the hold flag or the planner would skip it forever and leave a
+    // permanent hole in the download path.
+    mi->second.fOrphaned = false;
+}
+
+void CSyncManager::ResetForTesting()
+{
+    mapHeaders.clear();
+    hashBestHeader = 0;
+    g_nInFlight = 0;
+    nLastNewHeaderTime = 0;
+}
+
 void CSyncManager::ContinueHeaders(CNode* pfrom, const uint256& hashTip)
 {
     if (!pfrom || hashTip == 0)
@@ -494,6 +539,17 @@ unsigned int CSyncManager::QueueBlocksParallel(unsigned int nWindow)
             [](const CNode* p) { return p->nReliabilityScore <= 0; }),
         vEligiblePeers.end());
 
+    // Every connected peer is currently banned from sync. Bail before the
+    // request loop: vWeightedPeers is empty, and while the loop below is
+    // bounded by vWeightedPeers.size() (so the modulo is unreachable), walking
+    // the whole download path to request nothing is wasted work and would
+    // report a misleading "queued 0 across N peers" line.
+    if (vEligiblePeers.empty())
+    {
+        printf("IBD-DIAG: every connected peer banned by reliability score — deferring\n");
+        return 0;
+    }
+
     std::sort(vEligiblePeers.begin(), vEligiblePeers.end(),
         [](const CNode* a, const CNode* b) {
             // Sort by reliability score (primary), then signed-peer bonus (signed > unsigned),
@@ -556,6 +612,12 @@ unsigned int CSyncManager::QueueBlocksParallel(unsigned int nWindow)
 
         std::map<uint256, HeaderNode>::iterator mi = mapHeaders.find(*it);
         if (mi == mapHeaders.end())
+            continue;
+
+        // Already holding this block in the orphan pool. Re-requesting it burns
+        // a window slot on a block we have; its parent is what we need, and
+        // that parent stays requestable further along the path.
+        if (mi->second.fOrphaned)
             continue;
 
         bool fNeedsRequest = false;

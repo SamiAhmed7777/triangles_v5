@@ -616,6 +616,12 @@ void ProcessOrphansFor(const uint256& hashPrev)
                 vWorkQueue.push_back(orphanHash);
                 g_syncManager.BlockAccepted(orphanHash);
             }
+            else
+            {
+                // Rejected and dropped — clear the hold flag so the planner
+                // can request this block again.
+                g_syncManager.BlockOrphanEvicted(orphanHash);
+            }
             mapOrphanBlocks.erase(orphanHash);
             setStakeSeenOrphan.erase(pblockOrphan->GetProofOfStake());
         }
@@ -1504,6 +1510,8 @@ unsigned int LimitOrphanBlocks(unsigned int nMaxOrphans)
 
         setStakeSeenOrphan.erase(pblockEvict->GetProofOfStake());
         mapOrphanBlocks.erase(evictHash);
+        // We no longer hold this block — let the planner request it again.
+        g_syncManager.BlockOrphanEvicted(evictHash);
         nEvicted++;
     }
 
@@ -3704,10 +3712,15 @@ bool ProcessBlock(CNode* pfrom, CBlock* pblock)
         {
             pfrom->PushGetBlocks(pindexBest, GetOrphanRoot(pblock2raw));
             // triangles: getblocks may not obtain the ancestor block rejected
-            // earlier by duplicate-stake check so we ask for it again directly
-            if (!IsInitialBlockDownload())
-                pfrom->AskFor(CInv(MSG_BLOCK, WantedByOrphan(pblock2raw)));
+            // earlier by duplicate-stake check so we ask for it again directly.
+            // Ask during IBD too: the ancestor is exactly what unblocks the
+            // gap, and the planner skips headers we already hold as orphans.
+            pfrom->AskFor(CInv(MSG_BLOCK, WantedByOrphan(pblock2raw)));
         }
+        // Release the sync-manager in-flight slot for this header. We hold the
+        // block now; leaving it counted as in-flight pins the request window
+        // and starves the parent request that would actually connect it.
+        g_syncManager.BlockOrphaned(hash);
         return true;
     }
 
@@ -3732,6 +3745,12 @@ bool ProcessBlock(CNode* pfrom, CBlock* pblock)
             {
                 vWorkQueue.push_back(pblockOrphan->GetHash());
                 g_syncManager.BlockAccepted(pblockOrphan->GetHash());
+            }
+            else
+            {
+                // Rejected, and dropped from the pool — we no longer hold it.
+                // Clear the hold flag or the planner skips it forever.
+                g_syncManager.BlockOrphanEvicted(pblockOrphan->GetHash());
             }
             mapOrphanBlocks.erase(pblockOrphan->GetHash());
             setStakeSeenOrphan.erase(pblockOrphan->GetProofOfStake());

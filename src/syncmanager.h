@@ -45,6 +45,13 @@ public:
     unsigned int QueueBlocksParallel(unsigned int nWindow = HEADER_DOWNLOAD_WINDOW);
     bool ProcessHeaders(CNode* pfrom, const std::vector<CBlock>& vHeaders);
     void BlockAccepted(const uint256& hashBlock);
+    void BlockOrphaned(const uint256& hashBlock);
+    void BlockOrphanEvicted(const uint256& hashBlock);
+    // Drops all planner state and zeroes the in-flight counter. Test-only
+    // seam: hashBestHeader / mapHeaders / g_nInFlight are process globals, so
+    // without this every test case inherits the previous case's planner and
+    // the suite becomes order-dependent.
+    void ResetForTesting();
     void TrackBlockDelivery(CNode* pfrom, const uint256& hashBlock);
     void Tick(CNode* pto, int nHighestInvWalk, const uint256& hashHighestInvWalk);
 
