@@ -6423,7 +6423,7 @@ bool SendMessages(CNode* pto, bool fSendTrickle)
         unsigned int nGetDataBatchSize = IsInitialBlockDownload() ? 4000 : 1000;
         while (!pto->mapAskFor.empty() && (*pto->mapAskFor.begin()).first <= nNow)
         {
-            const CInv& inv = (*pto->mapAskFor.begin()).second;
+            const CInv inv = (*pto->mapAskFor.begin()).second;
             if (!AlreadyHave(txdb, inv))
             {
                 if (fDebugNet)
@@ -6436,6 +6436,9 @@ bool SendMessages(CNode* pto, bool fSendTrickle)
                 }
                 mapAlreadyAskedFor[inv] = nNow;
             }
+            // Clear the pending flag with the queue entry, otherwise AskFor
+            // would suppress every future retry of this inv for the peer.
+            pto->setAskForPending.erase(inv);
             pto->mapAskFor.erase(pto->mapAskFor.begin());
         }
         if (!vGetData.empty())

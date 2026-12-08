@@ -294,6 +294,12 @@ public:
     std::vector<CInv> vInventoryToSend;
     CCriticalSection cs_inventory;
     std::multimap<int64_t, CInv> mapAskFor;
+    // One live mapAskFor entry per inv. AskFor is called from several places
+    // (orphan park, planner re-request, inv handler) and each call appended
+    // another entry for the SAME inv, so mapAskFor grew without bound during
+    // IBD — 110,565 pending entries on a single peer for a handful of distinct
+    // blocks. Popping in the send loop clears both containers together.
+    std::set<CInv> setAskForPending;
 
     SecMsgNode smsgData;
 
@@ -442,6 +448,15 @@ public:
 
     void AskFor(const CInv& inv)
     {
+        // Already queued for this peer: don't stack another entry. Every
+        // duplicate is one more getdata the peer will answer by re-sending a
+        // block we already hold, which is what flooded mapAskFor and drove the
+        // orphan-duplicate rejection loop. Retries still work — the send loop
+        // clears the pending flag when it pops the entry, so a later AskFor
+        // re-queues normally.
+        if (!setAskForPending.insert(inv).second)
+            return;
+
         // We're using mapAskFor as a priority queue,
         // the key is the earliest time the request can be sent
         int64_t& nRequestTime = mapAlreadyAskedFor[inv];
