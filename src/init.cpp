@@ -624,7 +624,7 @@ std::string HelpMessage()
         //"  -dns                   " + _("Allow DNS lookups for -addnode, -seednode and -connect") + "\n" +
         "  -port=<port>           " + _("Listen for connections on <port> (default: 24112 or testnet: 24111)") + "\n" +
         "  -maxconnections=<n>    " + _("Maintain at most <n> connections to peers (default: 125)") + "\n" +
-        "  -maxoutboundconnections=<n> " + _("Maximum outbound connections (default: 8, range 4-32)") + "\n" +
+        "  -maxoutboundconnections=<n> " + _("Maximum outbound connections (default: 16, range 4-32)") + "\n" +
         "  -addnode=<ip>          " + _("Add a node to connect to and attempt to keep the connection open") + "\n" +
         "  -connect=<ip>          " + _("Connect only to the specified node(s)") + "\n" +
         "  -seednode=<ip>         " + _("Connect to a node to retrieve peer addresses, and disconnect") + "\n" +
@@ -920,13 +920,13 @@ bool AppInit2()
     fConfChange = GetBoolArg("-confchange", false);
     fEnforceCanonical = GetBoolArg("-enforcecanonical", true);
 
-    // Validate -maxoutboundconnections (range 4-32, default 8)
+    // Validate -maxoutboundconnections (range 4-32, default 16)
     if (mapArgs.count("-maxoutboundconnections"))
     {
-        int nMaxOutboundConn = GetArg("-maxoutboundconnections", 8);
+        int nMaxOutboundConn = GetArg("-maxoutboundconnections", 16);
         if (nMaxOutboundConn < 4 || nMaxOutboundConn > 32)
             InitWarning("Ignoring -maxoutboundconnections=" + mapArgs["-maxoutboundconnections"] +
-                        ": out of range (4..32), using default 8");
+                        ": out of range (4..32), using default 16");
     }
 
     int nScriptCheckThreads = GetArg("-par", 0);
@@ -2110,13 +2110,17 @@ bool AppInit2()
     // ThreadOnionSeed (net.cpp), but we add I2P seeds here during init so they
     // are available immediately for the outbound connector.
     {
-        static const char *(*strI2PSeed)[1] = fTestNet ? strTestNetI2PSeed : strMainNetI2PSeed;
+        static const char *(*strI2PSeed)[2] = fTestNet ? strTestNetI2PSeed : strMainNetI2PSeed;
         int nI2PSeeds = 0;
         for (unsigned int si = 0; strI2PSeed[si][0] != nullptr; si++) {
             CNetAddr parsed;
             if (parsed.SetSpecial(strI2PSeed[si][0])) {
                 int nOneDay = 24 * 3600;
-                CAddress addr = CAddress(CService(parsed, GetDefaultPort()));
+                // Per-seed port (i2pseed.h column 1): the fleet is not uniform
+                // (24113 vs the pi's 24112), so GetDefaultPort() aimed the
+                // 24113 nodes at a closed port.
+                unsigned short seedPort = ResolveSeedPort(strI2PSeed[si][1]);
+                CAddress addr = CAddress(CService(parsed, seedPort));
                 addr.nTime = GetTime() - 3 * nOneDay - GetRand(4 * nOneDay);
                 addrman.Add(addr, parsed);
                 nI2PSeeds++;

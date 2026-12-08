@@ -233,4 +233,12 @@ bool LookupNumeric(const char *pszName, CService& addr, int portDefault = 0);
 bool ConnectSocket(const CService &addr, SOCKET& hSocketRet, int nTimeout = nConnectTimeout);
 bool ConnectSocketByName(CService &addr, SOCKET& hSocketRet, const char *pszDest, int portDefault = 0, int nTimeout = nConnectTimeout);
 
+// FULL-FLEET MESH (2026-12-07): resolve a seed's port from its header column.
+// The fleet is NOT uniform (dns2/dns3/sami-pc listen 24113, the pi listens
+// 24112), so a single GetDefaultPort() aimed the 24113 nodes at a closed port.
+// Shared by BOTH the onion and i2p seed loops, and by the unit tests, so the
+// production path and the asserted behaviour cannot drift apart.
+// A null/empty/unparseable column falls back to the network default.
+unsigned short ResolveSeedPort(const char* portColumn);
+
 #endif

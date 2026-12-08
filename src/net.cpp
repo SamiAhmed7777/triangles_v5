@@ -42,8 +42,8 @@ extern "C" {
 }
 
 // Configurable max outbound connections. Set from -maxoutboundconnections
-// during network init (StartNode). Default 8, configurable range 4-32.
-static int MAX_OUTBOUND_CONNECTIONS = 8;
+// during network init (StartNode). Default 16, configurable range 4-32.
+static int MAX_OUTBOUND_CONNECTIONS = 16;
 
 void ThreadMessageHandler2(void* parg);
 void ThreadSocketHandler2(void* parg);
@@ -1280,7 +1280,7 @@ void ThreadSocketHandler2(void* parg)
                 // Reserve 2 extra inbound slots for known seed nodes
                 if (!fAccept) {
                     bool fIsSeed = false;
-                    static const char *(*strOnionSeedCheck)[1] = fTestNet ? strTestNetOnionSeed : strMainNetOnionSeed;
+                    static const char *(*strOnionSeedCheck)[2] = fTestNet ? strTestNetOnionSeed : strMainNetOnionSeed;
                     std::string incomingAddr = addr.ToStringIP();
                     for (unsigned int si = 0; strOnionSeedCheck[si][0] != nullptr; si++) {
                         if (incomingAddr.find(strOnionSeedCheck[si][0]) != std::string::npos) {
@@ -1290,7 +1290,7 @@ void ThreadSocketHandler2(void* parg)
                     }
                     // Also check I2P seed addresses
                     if (!fIsSeed) {
-                        static const char *(*strI2PSeedCheck)[1] = fTestNet ? strTestNetI2PSeed : strMainNetI2PSeed;
+                        static const char *(*strI2PSeedCheck)[2] = fTestNet ? strTestNetI2PSeed : strMainNetI2PSeed;
                         for (unsigned int si = 0; strI2PSeedCheck[si][0] != nullptr; si++) {
                             if (incomingAddr.find(strI2PSeedCheck[si][0]) != std::string::npos) {
                                 fIsSeed = true;
@@ -1590,6 +1590,20 @@ void MapPort()
 
 
 
+// FULL-FLEET MESH (2026-12-07): resolve a seed's port from its header column.
+// Shared by the onion loop, the i2p loop, AND the unit tests, so the asserted
+// behaviour is the production behaviour — a test that re-implemented this
+// inline could pass while the daemon ignored the column entirely.
+unsigned short ResolveSeedPort(const char* portColumn)
+{
+    if (portColumn == nullptr)
+        return GetDefaultPort();
+    const int parsed = atoi(portColumn);
+    if (parsed <= 0 || parsed > 65535)
+        return GetDefaultPort();
+    return (unsigned short)parsed;
+}
+
 void ThreadOnionSeed(void* parg)
 
 
@@ -1650,7 +1664,7 @@ void ThreadOnionSeed(void* parg)
 
 
     // Load hardcoded .onion seeds and queue them for immediate direct connection
-    static const char *(*strOnionSeed)[1] = fTestNet ? strTestNetOnionSeed : strMainNetOnionSeed;
+    static const char *(*strOnionSeed)[2] = fTestNet ? strTestNetOnionSeed : strMainNetOnionSeed;
     int found = 0;
 
     // Defense-in-depth (2026-06-22): Validate every hardcoded seed against the
@@ -1691,15 +1705,21 @@ void ThreadOnionSeed(void* parg)
         if (!parsed.SetSpecial(strOnionSeed[seed_idx][0]))
             throw runtime_error("ThreadOnionSeed() : invalid .onion seed");
 
+        // Per-seed port (onionseed.h column 1): the fleet is NOT uniform —
+        // dns2/dns3/sami-pc listen 24113 while the pi listens 24112. Dialling
+        // every seed at GetDefaultPort() (24112) aimed the 24113 nodes at a
+        // closed port, so they were never reachable as seeds.
+        unsigned short seedPort = ResolveSeedPort(strOnionSeed[seed_idx][1]);
+
         int nOneDay = 24*3600;
-        CAddress addr = CAddress(CService(parsed, GetDefaultPort()));
+        CAddress addr = CAddress(CService(parsed, seedPort));
         addr.nTime = GetTime() - 3*nOneDay - GetRand(4*nOneDay);
         addrman.Add(addr, parsed);
 
         // Queue for immediate direct connection (OneShot) — don't wait for
         // addrman selection which deprioritizes stale timestamps
         std::string oneShotAddr = std::string(strOnionSeed[seed_idx][0])
-                                + ":" + std::to_string(GetDefaultPort());
+                                + ":" + std::to_string(seedPort);
         AddOneShot(oneShotAddr);
         found++;
     }
@@ -1707,12 +1727,14 @@ void ThreadOnionSeed(void* parg)
     printf("%d addresses from hardcoded .onion seeds (queued as OneShot)\n", found);
 
     // Load hardcoded I2P (.b32.i2p) seeds for cross-network peer discovery.
-    // These are added to the address manager so that I2P-connected peers can
-    // be discovered. Unlike onion seeds, we don't queue them as OneShot
-    // connections here — they're connected via the normal outbound connector
-    // through the I2P SOCKS proxy.
+    // FULL-FLEET MESH (2026-12-07): these are now ALSO queued as OneShot, the
+    // same as the onion seeds. Previously they were added to addrman only and
+    // left to the normal outbound connector, which deprioritizes the stale
+    // timestamps we seed them with — so an I2P-only cold start could sit with
+    // zero peers while every destination was reachable. I2P is first-class in
+    // this fleet; it gets the same direct-dial path as Tor.
     {
-        static const char *(*strI2PSeed)[1] = fTestNet ? strTestNetI2PSeed : strMainNetI2PSeed;
+        static const char *(*strI2PSeed)[2] = fTestNet ? strTestNetI2PSeed : strMainNetI2PSeed;
         int i2pFound = 0;
         for (unsigned int si = 0; strI2PSeed[si][0] != nullptr; si++) {
             CNetAddr parsed;
@@ -1721,10 +1743,17 @@ void ThreadOnionSeed(void* parg)
                        strI2PSeed[si][0]);
                 continue;
             }
+            // Per-seed port (i2pseed.h column 1) — see the onion block above.
+            unsigned short seedPort = ResolveSeedPort(strI2PSeed[si][1]);
+
             int nOneDay = 24*3600;
-            CAddress addr = CAddress(CService(parsed, GetDefaultPort()));
+            CAddress addr = CAddress(CService(parsed, seedPort));
             addr.nTime = GetTime() - 3*nOneDay - GetRand(4*nOneDay);
             addrman.Add(addr, parsed);
+
+            std::string oneShotAddr = std::string(strI2PSeed[si][0])
+                                    + ":" + std::to_string(seedPort);
+            AddOneShot(oneShotAddr);
             i2pFound++;
         }
         if (i2pFound > 0)
@@ -1810,11 +1839,32 @@ void ThreadOnionSeed(void* parg)
             if (!GetBoolArg("-noseedurl", false))
                 ThreadHTTPSeedFetch2(nullptr);
 
-            // Re-queue hardcoded seeds for direct connection
+            // Re-queue hardcoded seeds for direct connection (per-seed port,
+            // same reason as the initial block above). FULL-FLEET MESH: this
+            // must go through ResolveSeedPort() and must cover I2P as well as
+            // onion — the previous revision re-parsed the port with raw atoi()
+            // and dropped I2P entirely, so a node that lost its peers could
+            // recover Tor but never re-dialed I2P for the rest of its life.
             for (unsigned int seed_idx = 0; strOnionSeed[seed_idx][0] != nullptr; seed_idx++) {
+                unsigned short seedPort = ResolveSeedPort(strOnionSeed[seed_idx][1]);
                 std::string oneShotAddr = std::string(strOnionSeed[seed_idx][0])
-                                        + ":" + std::to_string(GetDefaultPort());
+                                        + ":" + std::to_string(seedPort);
                 AddOneShot(oneShotAddr);
+            }
+            {
+                static const char *(*strI2PSeed)[2] = fTestNet ? strTestNetI2PSeed : strMainNetI2PSeed;
+                for (unsigned int si = 0; strI2PSeed[si][0] != nullptr; si++) {
+                    CNetAddr parsed;
+                    if (!parsed.SetSpecial(strI2PSeed[si][0])) {
+                        printf("WARNING: ThreadOnionSeed() reseed: invalid .b32.i2p seed: %s\n",
+                               strI2PSeed[si][0]);
+                        continue;
+                    }
+                    unsigned short seedPort = ResolveSeedPort(strI2PSeed[si][1]);
+                    std::string oneShotAddr = std::string(strI2PSeed[si][0])
+                                            + ":" + std::to_string(seedPort);
+                    AddOneShot(oneShotAddr);
+                }
             }
 
             nLastReseed = GetTime();
@@ -2394,8 +2444,15 @@ void ThreadOpenConnections2(void* parg)
             if (nANow - addr.nLastTry < 120 && nTries < 30)
                 continue;
 
-            // do not allow non-default ports, unless after 50 invalid addresses selected already
-            if (addr.GetPort() != GetDefaultPort() && nTries < 50)
+            // FULL-FLEET MESH (2026-12-07): overlay peers are exempt from the
+            // non-default-port demotion. The fleet listens on BOTH 24112 (pi)
+            // and 24113 (dns2/dns3/sami-pc), so this filter demoted the
+            // majority of the fleet for the first 50 selection attempts and a
+            // node could sit under-connected while every target was dialable.
+            // Clearnet keeps the original guard (it still guards against
+            // scanning noise on random ports).
+            if (!addr.IsTor() && !addr.IsI2P() &&
+                addr.GetPort() != GetDefaultPort() && nTries < 50)
                 continue;
 
             addrConnect = addr;
@@ -2821,8 +2878,12 @@ void StartNode(void* parg)
     // Make this thread recognisable as the startup thread
     RenameThread("Triangles-start");
 
-    // Configurable outbound connections via -maxoutboundconnections (default 8, range 4-32)
-    MAX_OUTBOUND_CONNECTIONS = GetArg("-maxoutboundconnections", 8);
+    // Configurable outbound connections via -maxoutboundconnections (default 16, range 4-32)
+    // FULL-FLEET MESH (2026-12-07): default raised 8 -> 16. A 4-node fleet
+    // dialled over BOTH transports is 8 targets before any addnode/operator
+    // entries, so the old default left no headroom and the mesh could never
+    // close. Explicit -maxoutboundconnections in the conf still wins.
+    MAX_OUTBOUND_CONNECTIONS = GetArg("-maxoutboundconnections", 16);
     if (MAX_OUTBOUND_CONNECTIONS < 4)  MAX_OUTBOUND_CONNECTIONS = 4;
     if (MAX_OUTBOUND_CONNECTIONS > 32) MAX_OUTBOUND_CONNECTIONS = 32;
     printf("Configured max outbound connections: %d (from -maxoutboundconnections)\n", MAX_OUTBOUND_CONNECTIONS);

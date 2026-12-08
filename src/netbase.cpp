@@ -1066,11 +1066,33 @@ std::vector<unsigned char> CNetAddr::GetGroup() const
     // Modern I2P addresses keep their identifying bytes in the 32-byte
     // destination-hash field (ip[] only holds the overlay prefix), so derive
     // the group from the hash to keep peers in distinct groups.
+    //
+    // Use the FULL 32 bytes, not a 2-byte prefix: a 2-byte prefix yields only
+    // 65536 possible groups, so two different destinations can collide and
+    // ThreadOpenConnections2 would then refuse the second one as "already
+    // connected". The full key makes a collision require an identical address.
     if (m_is_i2p) {
         std::vector<unsigned char> vch;
         vch.push_back(NET_I2P);
-        vch.push_back(tor_v3_pubkey[0]);
-        vch.push_back(tor_v3_pubkey[1]);
+        vch.insert(vch.end(), tor_v3_pubkey, tor_v3_pubkey + sizeof(tor_v3_pubkey));
+        return vch;
+    }
+
+    // Tor v3 has the SAME shape problem and never got the fix: SetSpecial
+    // stores only the OnionCat prefix + zeros in ip[] and keeps the Ed25519
+    // key in tor_v3_pubkey. Falling through to the generic IsTor() branch
+    // below reads ip[] bytes that are IDENTICAL for every v3 onion, so all
+    // of them collapse into one group {NET_TOR, ...} — and ThreadOpenConnections2
+    // refuses a second address whose group is already connected. Net effect:
+    // a v3-only fleet could hold exactly ONE outbound Tor peer, which is a
+    // hard ceiling on all-to-all connectivity. Derive the group from the FULL
+    // key so each onion is its own group: a 2-byte prefix would leave only
+    // 65536 possible groups, and two distinct onions sharing a prefix would
+    // still be treated as "already connected" and refused.
+    if (m_is_tor_v3) {
+        std::vector<unsigned char> vch;
+        vch.push_back(NET_TOR);
+        vch.insert(vch.end(), tor_v3_pubkey, tor_v3_pubkey + sizeof(tor_v3_pubkey));
         return vch;
     }
 
