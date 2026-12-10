@@ -389,23 +389,23 @@ jobs:
 
       - uses: msys2/setup-msys2@66cd2cce69caa17b53920067426061ca1de3a884 # v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-qt5-base
-            mingw-w64-x86_64-qt5-tools
-            mingw-w64-x86_64-boost
-            mingw-w64-x86_64-openssl
-            mingw-w64-x86_64-db
-            mingw-w64-x86_64-libevent
-            mingw-w64-x86_64-miniupnpc
-            mingw-w64-x86_64-zlib
-            mingw-w64-x86_64-rocksdb
-            mingw-w64-x86_64-sqlite3
-            mingw-w64-x86_64-autotools
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-qt5-base
+            mingw-w64-ucrt-x86_64-qt5-tools
+            mingw-w64-ucrt-x86_64-boost
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-db
+            mingw-w64-ucrt-x86_64-libevent
+            mingw-w64-ucrt-x86_64-miniupnpc
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-rocksdb
+            mingw-w64-ucrt-x86_64-sqlite3
+            mingw-w64-ucrt-x86_64-autotools
 
       - name: Set VERSION
         run: |
@@ -567,7 +567,7 @@ jobs:
           Get-ChildItem -Recurse tor-files | Select-Object FullName
 
       - name: Install NSIS via MSYS2
-        run: pacman -S --noconfirm mingw-w64-x86_64-nsis
+        run: pacman -S --noconfirm mingw-w64-ucrt-x86_64-nsis
 
       - name: Build NSIS installer
         run: makensis //DVERSION=$VERSION contrib/nsis/setup.nsi
@@ -590,21 +590,21 @@ jobs:
 
       - uses: msys2/setup-msys2@66cd2cce69caa17b53920067426061ca1de3a884 # v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-boost
-            mingw-w64-x86_64-openssl
-            mingw-w64-x86_64-db
-            mingw-w64-x86_64-libevent
-            mingw-w64-x86_64-miniupnpc
-            mingw-w64-x86_64-zlib
-            mingw-w64-x86_64-rocksdb
-            mingw-w64-x86_64-sqlite3
-            mingw-w64-x86_64-autotools
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-boost
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-db
+            mingw-w64-ucrt-x86_64-libevent
+            mingw-w64-ucrt-x86_64-miniupnpc
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-rocksdb
+            mingw-w64-ucrt-x86_64-sqlite3
+            mingw-w64-ucrt-x86_64-autotools
 
       - name: Configure
         run: |
