@@ -320,8 +320,12 @@ endif()
 
 # Platform-specific libraries
 if(WIN32)
+    # bcrypt: UCRT64 OpenSSL's libdefault-lib-rand_win.obj references
+    # BCryptGenRandom; MINGW64's older libcrypto pulled it in implicitly,
+    # UCRT64 does not — link it explicitly or both Windows jobs fail at
+    # link time (run 48667169814: undefined reference to `BCryptGenRandom').
     target_link_libraries(triangles_common PUBLIC
-        ws2_32 shlwapi mswsock ole32 oleaut32 uuid gdi32 crypt32)
+        ws2_32 shlwapi mswsock ole32 oleaut32 uuid gdi32 crypt32 bcrypt)
 elseif(APPLE)
     target_link_libraries(triangles_common PUBLIC
         "-framework Foundation"
