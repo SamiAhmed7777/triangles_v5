@@ -1,0 +1,82 @@
+name: CI Pin Probe
+
+# Weekly environment-drift probe for the two classes that broke CI three times:
+#   1. msys2/R2 UCRT64 packages disappearing or a `pacman -Syu` upgrade that
+#      no longer carries what the Windows jobs need (MINGW64 -> UCRT64 rot:
+#      qt5-tools, rocksdb were dropped mid-life).
+#   2. tor expert-bundle pins whose upstream release dir vanished
+#      (16.0.1, 16.0.3 were deleted from dist.torproject.org without notice).
+# A red run here means a real build would fail before a release ever touches it.
+
+on:
+  schedule:
+    - cron: '17 6 * * 1'   # Mondays 06:17 UTC
+  workflow_dispatch:
+
+jobs:
+  msys2-ucrt64-pacman-probe:
+    runs-on: windows-latest
+    steps:
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+
+      - name: pacman -Syu probe + full package-set install
+        shell: msys2 {0}
+        run: |
+          set -e
+          echo "=== pacman -Syu ==="
+          pacman -Syu --noconfirm --needed
+          echo "=== install the exact CI package set ==="
+          pacman -S --noconfirm --needed \
+            mingw-w64-ucrt-x86_64-gcc \
+            mingw-w64-ucrt-x86_64-cmake \
+            mingw-w64-ucrt-x86_64-ninja \
+            mingw-w64-ucrt-x86_64-autotools \
+            mingw-w64-ucrt-x86_64-qt5-base \
+            mingw-w64-ucrt-x86_64-qt5-tools \
+            mingw-w64-ucrt-x86_64-boost \
+            mingw-w64-ucrt-x86_64-openssl \
+            mingw-w64-ucrt-x86_64-db \
+            mingw-w64-ucrt-x86_64-libevent \
+            mingw-w64-ucrt-x86_64-miniupnpc \
+            mingw-w64-ucrt-x86_64-zlib \
+            mingw-w64-ucrt-x86_64-rocksdb \
+            mingw-w64-ucrt-x86_64-sqlite3 \
+            mingw-w64-ucrt-x86_64-nsis
+          echo "=== tools the Package step depends on ==="
+          WD=$(command -v windeployqt || command -v windeployqt-qt5 || ls "$MINGW_PREFIX"/bin/windeployqt*.exe 2>/dev/null | head -1)
+          test -n "$WD" || { echo "FAIL: no windeployqt* binary after install"; exit 1; }
+          echo "windeployqt: $WD"
+          test -d "$MINGW_PREFIX/share/qt5/plugins/platforms" || test -d "$MINGW_PREFIX/lib/qt5/plugins/platforms" \
+            || { echo "FAIL: no qt5 platforms plugin dir"; exit 1; }
+          echo "PROBE OK"
+
+  tor-pin-reachability:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check every pinned tor expert bundle is still downloadable
+        shell: bash
+        run: |
+          set -euo pipefail
+          fail=0
+          # tri7's pin lives in its own ci.yml; read it from GitHub, not a copy.
+          TRI7_CI="https://raw.githubusercontent.com/SamiAhmed7777/tri7/master/.github/workflows/ci.yml"
+          pin=$(curl -fsSL "$TRI7_CI" | grep -oE "\\\$ver = '[0-9a-z.]+'" | head -1 | sed "s/.*'\([0-9a-z.]*\)'/\1/")
+          echo "tri7 pin: ${pin:-<none>}"
+          if [ -n "${pin:-}" ]; then
+            url="https://dist.torproject.org/torbrowser/$pin/tor-expert-bundle-windows-x86_64-$pin.tar.gz"
+            code=$(curl -s -o /dev/null -w '%{http_code}' -I "$url")
+            echo "$code $url"
+            [ "$code" = "200" ] || { echo "::error::tri7 tor pin $pin unreachable (HTTP $code)"; fail=1; }
+          fi
+          # triangles_v5 pins from the tor package archive (stable by design).
+          for v in $(curl -fsSL "https://raw.githubusercontent.com/SamiAhmed7777/triangles_v5/full-fleet-mesh-2026-12-07/.github/workflows/build-all.yml" \
+                     | sed -nE 's/.*TOR_VERSION[[:space:]]*=[[:space:]]*"?([0-9][0-9.]+).*/\1/p' | sort -u); do
+            url="https://archive.torproject.org/tor-package-archive/torbrowser/$v/tor-expert-bundle-windows-x86_64-$v.tar.gz"
+            code=$(curl -s -o /dev/null -w '%{http_code}' -I "$url")
+            echo "$code $url"
+            [ "$code" = "200" ] || { echo "::error::v5 tor archive pin $v unreachable (HTTP $code)"; fail=1; }
+          done
+          exit $fail
