@@ -22,11 +22,19 @@ jobs:
           msystem: UCRT64
           update: false
 
+      - name: pacman -Syu core upgrade (may self-restart the msys2 session)
+        continue-on-error: true
+        shell: msys2 {0}
+        run: |
+          # First -Syu can upgrade pacman/filesystem itself; msys2 then closes
+          # every MSYS2 process including this shell (exit != 0 is expected).
+          pacman -Syu --noconfirm --needed || true
+
       - name: pacman -Syu probe + full package-set install
         shell: msys2 {0}
         run: |
           set -e
-          echo "=== pacman -Syu ==="
+          echo "=== second -Syu pass (no-op when core is current) ==="
           pacman -Syu --noconfirm --needed
           echo "=== install the exact CI package set ==="
           pacman -S --noconfirm --needed \
