@@ -52,7 +52,7 @@ jobs:
       - name: Build libtor (embedded Tor static lib)
         # USE_TOR_EMBEDDED defaults to ON and the daemon/Qt GUI both
         # link -ltor. The Tor source is a git submodule but libtor.a
-        # is NOT built by cmake. build-libtor.sh defaults to /mingw64
+        # is NOT built by cmake. build-libtor.sh defaults to $MINGW_PREFIX
         # paths which don't exist on the ubuntu-22.04 runner; pass
         # /usr where libevent-dev/libssl-dev/zlib1g-dev install.
         run: |
@@ -144,7 +144,7 @@ jobs:
       - name: Build libtor (embedded Tor static lib)
         # USE_TOR_EMBEDDED defaults to ON and the daemon/Qt GUI both
         # link -ltor. The Tor source is a git submodule but libtor.a
-        # is NOT built by cmake. build-libtor.sh defaults to /mingw64
+        # is NOT built by cmake. build-libtor.sh defaults to $MINGW_PREFIX
         # paths which don't exist on the ubuntu-22.04 runner; pass
         # /usr where libevent-dev/libssl-dev/zlib1g-dev install.
         run: |
@@ -431,7 +431,7 @@ jobs:
 
       - name: Build libtor (embedded Tor static lib)
         # Windows Qt GUI also transitively links -ltor via triangles_common.
-        # msys2 default install puts everything in /mingw64.
+        # msys2 default install puts everything in $MINGW_PREFIX.
         run: bash src/tor/build-libtor.sh
 
       - name: Build libi2pd (embedded I2P static lib)
@@ -444,31 +444,39 @@ jobs:
         run: |
           mkdir -p dist
           cp build/bin/triangles-qt.exe dist/
-          windeployqt dist/triangles-qt.exe || true
+          # UCRT64 ships the tool as windeployqt-qt5.exe (suffixed); older
+          # MINGW64 had plain windeployqt. Look for either, then fall back
+          # to the manual plugin copy below.
+          WD=$(command -v windeployqt 2>/dev/null || command -v windeployqt-qt5 2>/dev/null || ls "$MINGW_PREFIX"/bin/windeployqt*.exe 2>/dev/null | head -1)
+          if [ -n "$WD" ]; then
+            "$WD" dist/triangles-qt.exe || true
+          else
+            echo "NOTE: windeployqt not found; relying on manual DLL/plugin copy"
+          fi
 
           # Copy ALL runtime DLLs the binary needs
           # MinGW runtime
           for dll in libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll; do
-            cp /mingw64/bin/$dll dist/ 2>/dev/null || true
+            cp $MINGW_PREFIX/bin/$dll dist/ 2>/dev/null || true
           done
           # Boost
-          for dll in /mingw64/bin/libboost_system*.dll /mingw64/bin/libboost_filesystem*.dll \
-                     /mingw64/bin/libboost_thread*.dll /mingw64/bin/libboost_program_options*.dll \
-                     /mingw64/bin/libboost_chrono*.dll; do
+          for dll in $MINGW_PREFIX/bin/libboost_system*.dll $MINGW_PREFIX/bin/libboost_filesystem*.dll \
+                     $MINGW_PREFIX/bin/libboost_thread*.dll $MINGW_PREFIX/bin/libboost_program_options*.dll \
+                     $MINGW_PREFIX/bin/libboost_chrono*.dll; do
             cp $dll dist/ 2>/dev/null || true
           done
           # OpenSSL
-          for dll in /mingw64/bin/libssl*.dll /mingw64/bin/libcrypto*.dll; do
+          for dll in $MINGW_PREFIX/bin/libssl*.dll $MINGW_PREFIX/bin/libcrypto*.dll; do
             cp $dll dist/ 2>/dev/null || true
           done
           # BerkeleyDB, libevent, miniupnpc, zlib
-          for dll in /mingw64/bin/libdb*.dll /mingw64/bin/libevent*.dll \
-                     /mingw64/bin/libminiupnpc*.dll /mingw64/bin/zlib1.dll; do
+          for dll in $MINGW_PREFIX/bin/libdb*.dll $MINGW_PREFIX/bin/libevent*.dll \
+                     $MINGW_PREFIX/bin/libminiupnpc*.dll $MINGW_PREFIX/bin/zlib1.dll; do
             cp $dll dist/ 2>/dev/null || true
           done
 
-          # Catch anything we missed: scan ldd output for /mingw64 deps
-          ldd dist/triangles-qt.exe | grep '/mingw64' | awk '{print $3}' | while read dll; do
+          # Catch anything we missed: scan ldd output for $MINGW_PREFIX deps
+          ldd dist/triangles-qt.exe | grep "$MINGW_PREFIX" | awk '{print $3}' | while read dll; do
             cp "$dll" dist/ 2>/dev/null || true
           done
 
@@ -479,15 +487,15 @@ jobs:
           if [ ! -f dist/platforms/qwindows.dll ]; then
             echo "WARNING: windeployqt did not copy platform plugins, copying manually..."
             mkdir -p dist/platforms
-            cp /mingw64/share/qt5/plugins/platforms/qwindows.dll dist/platforms/ 2>/dev/null || \
-            cp /mingw64/lib/qt5/plugins/platforms/qwindows.dll dist/platforms/ 2>/dev/null || \
-            find /mingw64 -name 'qwindows.dll' -exec cp {} dist/platforms/ \; 2>/dev/null
+            cp $MINGW_PREFIX/share/qt5/plugins/platforms/qwindows.dll dist/platforms/ 2>/dev/null || \
+            cp $MINGW_PREFIX/lib/qt5/plugins/platforms/qwindows.dll dist/platforms/ 2>/dev/null || \
+            find $MINGW_PREFIX -name 'qwindows.dll' -exec cp {} dist/platforms/ \; 2>/dev/null
           fi
 
           # Also copy styles and imageformats for good measure
           for plugdir in styles imageformats; do
             if [ ! -d "dist/$plugdir" ]; then
-              srcdir=$(find /mingw64 -type d -name "$plugdir" -path "*/plugins/*" 2>/dev/null | head -1)
+              srcdir=$(find $MINGW_PREFIX -type d -name "$plugdir" -path "*/plugins/*" 2>/dev/null | head -1)
               if [ -n "$srcdir" ]; then
                 cp -r "$srcdir" dist/
               fi
@@ -618,7 +626,7 @@ jobs:
             -DUSE_I2P_EMBEDDED=ON
 
       - name: Build libtor (embedded Tor static lib)
-        # Windows: msys2 default install puts everything in /mingw64,
+        # Windows: msys2 default install puts everything in $MINGW_PREFIX,
         # which is exactly the script's default. Just invoke it.
         # See v5.9.25-fork-detection run #466 for why this is needed.
         run: bash src/tor/build-libtor.sh
@@ -729,7 +737,7 @@ jobs:
 
       - name: Build libtor (embedded Tor static lib)
         # Linux Qt GUI also transitively links -ltor via triangles_common.
-        # build-libtor.sh defaults to /mingw64; pass /usr where the
+        # build-libtor.sh defaults to $MINGW_PREFIX; pass /usr where the
         # libevent-dev, libssl-dev, zlib1g-dev packages install.
         run: |
           sudo apt-get install -y libevent-dev libssl-dev zlib1g-dev
@@ -876,7 +884,7 @@ jobs:
       - name: Build libtor (embedded Tor static lib)
         # USE_TOR_EMBEDDED defaults to ON and the daemon/Qt GUI both
         # link -ltor. The Tor source is a git submodule but libtor.a
-        # is NOT built by cmake. build-libtor.sh defaults to /mingw64
+        # is NOT built by cmake. build-libtor.sh defaults to $MINGW_PREFIX
         # paths which don't exist on the ubuntu-22.04 runner; pass
         # /usr where libevent-dev/libssl-dev/zlib1g-dev install.
         run: |
