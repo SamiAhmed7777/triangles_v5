@@ -3230,6 +3230,17 @@ int SecureMsgReceive(CNode* pfrom, std::vector<unsigned char>& vchData)
         
         SecureMessage* psmsg = (SecureMessage*) &vchData[n];
         
+        // -- verify the declared payload is actually present in the packet;
+        //    SecureMsgValidate (and the later store/scan) will read nPayload
+        //    bytes starting at vchData[n + SMSG_HDR_LEN], so a peer can
+        //    otherwise force an out-of-bounds read past the buffer end.
+        if (psmsg->nPayload > vchData.size() - n - SMSG_HDR_LEN)
+        {
+            printf("Error: payload exceeds packet, n = %u, nPayload = %u.\n", n, psmsg->nPayload);
+            pfrom->Misbehaving(1);
+            break;
+        };
+        
         int rv;
         if ((rv = SecureMsgValidate(&vchData[n], &vchData[n + SMSG_HDR_LEN], psmsg->nPayload)) != 0)
         {
