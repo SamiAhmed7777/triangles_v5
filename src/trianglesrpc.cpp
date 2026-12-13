@@ -577,6 +577,11 @@ int ReadHTTP(std::basic_istream<char>& stream, map<string, string>& mapHeadersRe
     {
         vector<char> vch(nLen);
         stream.read(&vch[0], nLen);
+        // A body shorter than the declared Content-Length is a truncated
+        // request: fail closed instead of handing a partly-zero-filled
+        // buffer to the JSON parser.
+        if (stream.gcount() != nLen)
+            return HTTP_INTERNAL_SERVER_ERROR;
         strMessageRet = string(vch.begin(), vch.end());
     }
 
