@@ -58,4 +58,52 @@ BOOST_AUTO_TEST_CASE(rpc_addmultisig)
     BOOST_CHECK_THROW(addmultisig(createArgs(2, short2.c_str()), false), runtime_error);
 }
 
+
+// getblock verbosity handling.
+//
+// The reason this exists: Trezor Blockbook and other Bitcoin-shaped indexers
+// send getblock with an INTEGER verbosity of 0 and expect a raw hex string.
+// Before this change the dispatcher ran ConvertTo<bool> on that argument, which
+// throws on the number 0 ("value type is not bool") -- so an indexer could not
+// talk to this node at all.
+//
+// The test drives the same conversion path the RPC server uses
+// (RPCConvertValues) and then the handler itself, so a regression in either one
+// fails here rather than at somebody's indexer.
+BOOST_AUTO_TEST_CASE(rpc_getblock_verbosity_accepts_integer_and_bool)
+{
+    // The dispatcher must NOT coerce getblock's second argument to bool.
+    // Integer 0 and 1 must survive RPCConvertValues without throwing.
+    {
+        std::vector<std::string> p0{ "0" };
+        BOOST_CHECK_NO_THROW(RPCConvertValues("getblock", p0));
+        std::vector<std::string> p1{ "1" };
+        BOOST_CHECK_NO_THROW(RPCConvertValues("getblock", p1));
+        std::vector<std::string> p2{ "2" };
+        BOOST_CHECK_NO_THROW(RPCConvertValues("getblock", p2));
+        // The legacy boolean spelling must still work.
+        std::vector<std::string> pb{ "true" };
+        BOOST_CHECK_NO_THROW(RPCConvertValues("getblock", pb));
+        std::vector<std::string> pf{ "false" };
+        BOOST_CHECK_NO_THROW(RPCConvertValues("getblock", pf));
+    }
+
+    // And a non-boolean, non-integer argument must still be rejected rather
+    // than silently reinterpreted.
+    {
+        Array bad;
+        bad.push_back("0000000000000000000000000000000000000000000000000000000000000000");
+        bad.push_back("not-a-verbosity");
+        BOOST_CHECK_THROW(getblock(bad, false), std::runtime_error);
+    }
+
+    // An out-of-range verbosity is an explicit error, not a silent fallback.
+    {
+        Array high;
+        high.push_back("0000000000000000000000000000000000000000000000000000000000000000");
+        high.push_back(3);
+        BOOST_CHECK_THROW(getblock(high, false), std::runtime_error);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

@@ -898,11 +898,48 @@ jobs:
       - name: Build .deb package (fully self-contained)
         run: bash scripts/ci/package-linux-daemon.sh "${VERSION}"
 
+      - name: Build portable tarball (Blockbook / packaging convention)
+        # Trezor's Blockbook and similar indexers expect a plain tarball laid
+        # out as bin/trianglesd, extractable with `tar --strip 1`. The .deb is
+        # the right thing for users but is not consumable by those configs: it
+        # needs dpkg/ar rather than tar. Emitting both costs a few MB and makes
+        # the release usable by indexers without a repack step on their side.
+        #
+        # Layout note: `tar -C <dir> --strip 1 -xf <tarball>` removes the first
+        # path component, so the archive root must be a single directory that
+        # contains bin/. If the daemon ever moves out of build/bin/, this step
+        # produces an archive that extracts to the wrong place — hence the
+        # explicit check below rather than trusting the copy to work.
+        run: |
+          set -euo pipefail
+          STAGE="Cryptographic-Triangles-${VERSION}-x86_64-linux-gnu"
+          rm -rf "${STAGE}" && mkdir -p "${STAGE}/bin"
+          cp build/bin/trianglesd "${STAGE}/bin/"
+          cp build/bin/triangles-cli "${STAGE}/bin/"
+          chmod +x "${STAGE}/bin/trianglesd" "${STAGE}/bin/triangles-cli"
+          for f in trianglesd triangles-cli; do
+            if [ ! -f "${STAGE}/bin/${f}" ]; then
+              echo "::error::expected ${f} in build/bin/ but it is not there"
+              exit 1
+            fi
+          done
+          tar -czf "${STAGE}.tar.gz" "${STAGE}"
+          # Verify the archive round-trips to the layout indexers expect.
+          tar -tzf "${STAGE}.tar.gz" | grep -qx "${STAGE}/bin/trianglesd" \
+            || { echo "::error::tarball does not contain ${STAGE}/bin/trianglesd"; exit 1; }
+          sha256sum "${STAGE}.tar.gz"
+
       - name: Upload .deb
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: linux-daemon-deb
           path: cryptographic-triangles-daemon_*_amd64.deb
+
+      - name: Upload portable tarball
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-daemon-tarball
+          path: Cryptographic-Triangles-*-x86_64-linux-gnu.tar.gz
 
   build-macos:
     runs-on: macos-15
@@ -1080,6 +1117,9 @@ jobs:
           cp artifacts/linux-qt-deb/*.deb release/
           # Linux daemon .deb (dpkg -i to install — includes Tor, systemd service)
           cp artifacts/linux-daemon-deb/*.deb release/
+          # Linux daemon portable tarball (bin/trianglesd — the layout Trezor
+          # Blockbook and similar indexers consume with `tar --strip 1`)
+          cp artifacts/linux-daemon-tarball/*.tar.gz release/
           # macOS DMG (drag to Applications — Tor inside .app bundle)
           cp artifacts/macos-arm64-dmg/*.dmg release/
           ls -la release/

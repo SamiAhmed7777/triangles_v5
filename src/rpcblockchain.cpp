@@ -264,6 +264,32 @@ Value getblock(const Array& params, bool fHelp)
             "Returns details of a block with given block-hash.");
 
     std::string strHash = params[0].get_str();
+
+    // verbosity 1 -> txids; verbosity 2 -> full tx detail. A legacy bool true
+    // meant "more detail" (blockToJSON's fPrintTransactionDetail), so it maps
+    // to 2, preserving the exact previous behaviour for every existing caller.
+    //
+    // Validated BEFORE the block lookup so a bad argument is reported as a bad
+    // argument rather than as "Block not found" — the two failures have very
+    // different causes and an indexer should not have to guess which it hit.
+    int nVerbosity = 1;
+    if (params.size() > 1) {
+        // Accept both bool (legacy) and integer (Bitcoin). A strict ConvertTo<bool>
+        // would throw on the number 0, which is exactly what indexers send.
+        const Value& v = params[1];
+        if (v.type() == bool_type) {
+            // legacy meaning: true = print transaction detail
+            nVerbosity = v.get_bool() ? 2 : 1;
+        } else if (v.type() == int_type) {
+            nVerbosity = v.get_int();
+        } else {
+            throw runtime_error(
+                "getblock: second argument must be a boolean or an integer verbosity");
+        }
+        if (nVerbosity < 0 || nVerbosity > 2)
+            throw runtime_error("getblock: verbosity must be 0, 1 or 2");
+    }
+
     uint256 hash(strHash);
 
     if (mapBlockIndex.count(hash) == 0)
@@ -273,7 +299,14 @@ Value getblock(const Array& params, bool fHelp)
     CBlockIndex* pblockindex = mapBlockIndex[hash];
     block.ReadFromDisk(pblockindex, true);
 
-    return blockToJSON(block, pblockindex, params.size() > 1 ? params[1].get_bool() : false);
+    if (nVerbosity == 0) {
+        // Raw bytes. Produced the same way rest.cpp does it, so the two agree.
+        CDataStream ssBlock(SER_NETWORK, PROTOCOL_VERSION);
+        ssBlock << block;
+        return HexStr(ssBlock.begin(), ssBlock.end());
+    }
+
+    return blockToJSON(block, pblockindex, nVerbosity >= 2);
 }
 
 Value getblockbynumber(const Array& params, bool fHelp)

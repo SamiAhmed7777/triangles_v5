@@ -1305,7 +1305,11 @@ Array RPCConvertValues(const std::string &strMethod, const std::vector<std::stri
     if (strMethod == "listreceivedbyaccount"  && n > 0) ConvertTo<int64_t>(params[0]);
     if (strMethod == "listreceivedbyaccount"  && n > 1) ConvertTo<bool>(params[1]);
     if (strMethod == "getbalance"             && n > 1) ConvertTo<int64_t>(params[1]);
-    if (strMethod == "getblock"               && n > 1) ConvertTo<bool>(params[1]);
+    // getblock's second argument is validated inside getblock itself: it takes
+    // either the legacy boolean or Bitcoin's integer verbosity. A ConvertTo<bool>
+    // here would throw on the number 0 that indexers send, before the handler
+    // ever runs, so it must not be applied.
+    // (no getblock coercion: handled in rpcblockchain.cpp)
     if (strMethod == "getblockbynumber"       && n > 0) ConvertTo<int64_t>(params[0]);
     if (strMethod == "getblockbynumber"       && n > 1) ConvertTo<bool>(params[1]);
     if (strMethod == "getblockhash"           && n > 0) ConvertTo<int64_t>(params[0]);
