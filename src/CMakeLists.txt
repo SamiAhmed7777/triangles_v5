@@ -329,8 +329,11 @@ endif()
 
 # Platform-specific libraries
 if(WIN32)
+    # bcrypt: OpenSSL 3.x on Windows calls BCryptGenRandom for RNG seeding.
+    # Without this the link fails with "undefined reference to BCryptGenRandom"
+    # (seen on the UCRT64 toolchain, where OpenSSL is built against bcrypt).
     target_link_libraries(triangles_common PUBLIC
-        ws2_32 shlwapi mswsock ole32 oleaut32 uuid gdi32 crypt32)
+        ws2_32 shlwapi mswsock ole32 oleaut32 uuid gdi32 crypt32 bcrypt)
 elseif(APPLE)
     target_link_libraries(triangles_common PUBLIC
         "-framework Foundation"
