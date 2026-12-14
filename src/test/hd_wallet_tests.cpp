@@ -101,4 +101,72 @@ BOOST_AUTO_TEST_CASE(derive_triangles_deterministic)
     BOOST_CHECK(ToHex(a, 32) != ToHex(c, 32));
 }
 
+// The SLIP-44 registration changed the new-wallet coin type from 2222 to 2223.
+// These tests pin the three facts that make that safe.
+BOOST_AUTO_TEST_CASE(coin_type_is_registered_2223_and_legacy_2222)
+{
+    BOOST_CHECK_EQUAL(hd::TRI_COIN_TYPE, 2223u);
+    BOOST_CHECK_EQUAL(hd::TRI_COIN_TYPE_LEGACY, 2222u);
+    BOOST_CHECK(hd::TRI_COIN_TYPE != hd::TRI_COIN_TYPE_LEGACY);
+}
+
+// A wallet created before the registration must derive byte-identical keys
+// afterwards, or its owner loses access on restore. This pins the legacy path.
+BOOST_AUTO_TEST_CASE(legacy_derivation_is_unchanged_by_the_registration)
+{
+    const std::string mnemonic =
+        "abandon abandon abandon abandon abandon abandon "
+        "abandon abandon abandon abandon abandon about";
+
+    unsigned char by_const[32], by_name[32], new_path[32];
+    BOOST_CHECK(hd::DeriveTrianglesWithCoinType(mnemonic, "", 0, 0, 0, 2222u, by_const));
+    BOOST_CHECK(hd::DeriveTrianglesLegacy2222(mnemonic, "", 0, 0, 0, by_name));
+    BOOST_CHECK(hd::DeriveTriangles(mnemonic, "", 0, 0, 0, new_path));
+
+    // The two ways of asking for the legacy path must agree exactly.
+    BOOST_CHECK_EQUAL(ToHex(by_const, 32), ToHex(by_name, 32));
+    // And the new path must be a genuinely different key, or the fallback
+    // would be pointless.
+    BOOST_CHECK(ToHex(by_name, 32) != ToHex(new_path, 32));
+}
+
+// DeriveTriangles must be exactly the generic call at the registered coin type,
+// not a parallel code path that could drift from it.
+BOOST_AUTO_TEST_CASE(derive_triangles_equals_generic_at_registered_type)
+{
+    const std::string mnemonic =
+        "abandon abandon abandon abandon abandon abandon "
+        "abandon abandon abandon abandon abandon about";
+
+    unsigned char named[32], generic[32];
+    BOOST_CHECK(hd::DeriveTriangles(mnemonic, "25th word", 0, 0, 2, named));
+    BOOST_CHECK(hd::DeriveTrianglesWithCoinType(mnemonic, "25th word", 0, 0, 2,
+                                                hd::TRI_COIN_TYPE, generic));
+    BOOST_CHECK_EQUAL(ToHex(named, 32), ToHex(generic, 32));
+}
+
+// Cross-implementation agreement. These literals are the values tri7's Rust
+// wallet derives for the same mnemonic and path (tests/coin_type_cross_check.rs
+// prints them). If the two codebases ever disagree, a wallet created in one and
+// restored in the other shows an empty balance while each stays internally
+// consistent — so the agreement has to be pinned as data, not assumed.
+BOOST_AUTO_TEST_CASE(keys_match_the_rust_implementation) {
+    const std::string mnemonic =
+        "abandon abandon abandon abandon abandon abandon "
+        "abandon abandon abandon abandon abandon about";
+
+    unsigned char k[32];
+
+    // Registered path m/44'/2223'/0'/0/0
+    BOOST_CHECK(hd::DeriveTriangles(mnemonic, "", 0, 0, 0, k));
+    BOOST_CHECK_EQUAL(ToHex(k, 32),
+        "793818ceb675caf19085530cceeeb70e79d42e1d02139dc6ea003b3f6355d869");
+
+    // Legacy path m/44'/2222'/0'/0/0 — this is also the value the pre-change
+    // oracle test has always asserted, which is the proof old wallets are safe.
+    BOOST_CHECK(hd::DeriveTrianglesLegacy2222(mnemonic, "", 0, 0, 0, k));
+    BOOST_CHECK_EQUAL(ToHex(k, 32),
+        "0a3178756e79fefde873798a7f256b3a6c932f9123eea605dbbf5745c03a3637");
+}
+
 BOOST_AUTO_TEST_SUITE_END()

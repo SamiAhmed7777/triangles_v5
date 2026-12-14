@@ -200,9 +200,9 @@ bool DerivePath(const ExtKey& master, const std::vector<uint32_t>& path, ExtKey&
     return true;
 }
 
-bool DeriveTriangles(const std::string& mnemonic, const std::string& passphrase,
-                     uint32_t account, uint32_t change, uint32_t index,
-                     unsigned char privOut[32])
+bool DeriveTrianglesWithCoinType(const std::string& mnemonic, const std::string& passphrase,
+                                 uint32_t account, uint32_t change, uint32_t index,
+                                 uint32_t coinType, unsigned char privOut[32])
 {
     unsigned char seed[64];
     if (!MnemonicToSeed(mnemonic, passphrase, seed)) return false;
@@ -210,7 +210,7 @@ bool DeriveTriangles(const std::string& mnemonic, const std::string& passphrase,
     if (!MasterFromSeed(seed, 64, master)) return false;
     std::vector<uint32_t> path;
     path.push_back(44u | HARDENED);
-    path.push_back(TRI_COIN_TYPE | HARDENED);
+    path.push_back(coinType | HARDENED);
     path.push_back(account | HARDENED);
     path.push_back(change);
     path.push_back(index);
@@ -218,6 +218,22 @@ bool DeriveTriangles(const std::string& mnemonic, const std::string& passphrase,
     if (!DerivePath(master, path, leaf)) return false;
     memcpy(privOut, leaf.key, 32);
     return true;
+}
+
+bool DeriveTriangles(const std::string& mnemonic, const std::string& passphrase,
+                     uint32_t account, uint32_t change, uint32_t index,
+                     unsigned char privOut[32])
+{
+    return DeriveTrianglesWithCoinType(mnemonic, passphrase, account, change, index,
+                                       TRI_COIN_TYPE, privOut);
+}
+
+bool DeriveTrianglesLegacy2222(const std::string& mnemonic, const std::string& passphrase,
+                               uint32_t account, uint32_t change, uint32_t index,
+                               unsigned char privOut[32])
+{
+    return DeriveTrianglesWithCoinType(mnemonic, passphrase, account, change, index,
+                                       TRI_COIN_TYPE_LEGACY, privOut);
 }
 
 } // namespace hd
