@@ -14,6 +14,7 @@ find_path(Libevent_INCLUDE_DIR
         /opt/homebrew/include
         /usr/include
         /usr/local/include
+        C:/msys64/ucrt64/include
         C:/msys64/mingw64/include
 )
 
@@ -27,6 +28,7 @@ find_library(Libevent_LIBRARY
         /usr/lib/x86_64-linux-gnu
         /usr/lib
         /usr/local/lib
+        C:/msys64/ucrt64/lib
         C:/msys64/mingw64/lib
 )
 

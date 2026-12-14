@@ -389,23 +389,23 @@ jobs:
 
       - uses: msys2/setup-msys2@66cd2cce69caa17b53920067426061ca1de3a884 # v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-qt5-base
-            mingw-w64-x86_64-qt5-tools
-            mingw-w64-x86_64-boost
-            mingw-w64-x86_64-openssl
-            mingw-w64-x86_64-db
-            mingw-w64-x86_64-libevent
-            mingw-w64-x86_64-miniupnpc
-            mingw-w64-x86_64-zlib
-            mingw-w64-x86_64-rocksdb
-            mingw-w64-x86_64-sqlite3
-            mingw-w64-x86_64-autotools
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-qt5-base
+            mingw-w64-ucrt-x86_64-qt5-tools
+            mingw-w64-ucrt-x86_64-boost
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-db
+            mingw-w64-ucrt-x86_64-libevent
+            mingw-w64-ucrt-x86_64-miniupnpc
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-rocksdb
+            mingw-w64-ucrt-x86_64-sqlite3
+            mingw-w64-ucrt-x86_64-autotools
 
       - name: Set VERSION
         run: |
@@ -431,7 +431,7 @@ jobs:
 
       - name: Build libtor (embedded Tor static lib)
         # Windows Qt GUI also transitively links -ltor via triangles_common.
-        # msys2 default install puts everything in /mingw64.
+        # msys2 UCRT64 install puts everything in /ucrt64.
         run: bash src/tor/build-libtor.sh
 
       - name: Build libi2pd (embedded I2P static lib)
@@ -449,26 +449,26 @@ jobs:
           # Copy ALL runtime DLLs the binary needs
           # MinGW runtime
           for dll in libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll; do
-            cp /mingw64/bin/$dll dist/ 2>/dev/null || true
+            cp /ucrt64/bin/$dll dist/ 2>/dev/null || true
           done
           # Boost
-          for dll in /mingw64/bin/libboost_system*.dll /mingw64/bin/libboost_filesystem*.dll \
-                     /mingw64/bin/libboost_thread*.dll /mingw64/bin/libboost_program_options*.dll \
-                     /mingw64/bin/libboost_chrono*.dll; do
+          for dll in /ucrt64/bin/libboost_system*.dll /ucrt64/bin/libboost_filesystem*.dll \
+                     /ucrt64/bin/libboost_thread*.dll /ucrt64/bin/libboost_program_options*.dll \
+                     /ucrt64/bin/libboost_chrono*.dll; do
             cp $dll dist/ 2>/dev/null || true
           done
           # OpenSSL
-          for dll in /mingw64/bin/libssl*.dll /mingw64/bin/libcrypto*.dll; do
+          for dll in /ucrt64/bin/libssl*.dll /ucrt64/bin/libcrypto*.dll; do
             cp $dll dist/ 2>/dev/null || true
           done
           # BerkeleyDB, libevent, miniupnpc, zlib
-          for dll in /mingw64/bin/libdb*.dll /mingw64/bin/libevent*.dll \
-                     /mingw64/bin/libminiupnpc*.dll /mingw64/bin/zlib1.dll; do
+          for dll in /ucrt64/bin/libdb*.dll /ucrt64/bin/libevent*.dll \
+                     /ucrt64/bin/libminiupnpc*.dll /ucrt64/bin/zlib1.dll; do
             cp $dll dist/ 2>/dev/null || true
           done
 
-          # Catch anything we missed: scan ldd output for /mingw64 deps
-          ldd dist/triangles-qt.exe | grep '/mingw64' | awk '{print $3}' | while read dll; do
+          # Catch anything we missed: scan ldd output for /ucrt64 deps
+          ldd dist/triangles-qt.exe | grep '/ucrt64' | awk '{print $3}' | while read dll; do
             cp "$dll" dist/ 2>/dev/null || true
           done
 
@@ -479,15 +479,15 @@ jobs:
           if [ ! -f dist/platforms/qwindows.dll ]; then
             echo "WARNING: windeployqt did not copy platform plugins, copying manually..."
             mkdir -p dist/platforms
-            cp /mingw64/share/qt5/plugins/platforms/qwindows.dll dist/platforms/ 2>/dev/null || \
-            cp /mingw64/lib/qt5/plugins/platforms/qwindows.dll dist/platforms/ 2>/dev/null || \
-            find /mingw64 -name 'qwindows.dll' -exec cp {} dist/platforms/ \; 2>/dev/null
+            cp /ucrt64/share/qt5/plugins/platforms/qwindows.dll dist/platforms/ 2>/dev/null || \
+            cp /ucrt64/lib/qt5/plugins/platforms/qwindows.dll dist/platforms/ 2>/dev/null || \
+            find /ucrt64 -name 'qwindows.dll' -exec cp {} dist/platforms/ \; 2>/dev/null
           fi
 
           # Also copy styles and imageformats for good measure
           for plugdir in styles imageformats; do
             if [ ! -d "dist/$plugdir" ]; then
-              srcdir=$(find /mingw64 -type d -name "$plugdir" -path "*/plugins/*" 2>/dev/null | head -1)
+              srcdir=$(find /ucrt64 -type d -name "$plugdir" -path "*/plugins/*" 2>/dev/null | head -1)
               if [ -n "$srcdir" ]; then
                 cp -r "$srcdir" dist/
               fi
@@ -567,7 +567,7 @@ jobs:
           Get-ChildItem -Recurse tor-files | Select-Object FullName
 
       - name: Install NSIS via MSYS2
-        run: pacman -S --noconfirm mingw-w64-x86_64-nsis
+        run: pacman -S --noconfirm mingw-w64-ucrt-x86_64-nsis
 
       - name: Build NSIS installer
         run: makensis //DVERSION=$VERSION contrib/nsis/setup.nsi
@@ -590,21 +590,21 @@ jobs:
 
       - uses: msys2/setup-msys2@66cd2cce69caa17b53920067426061ca1de3a884 # v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-boost
-            mingw-w64-x86_64-openssl
-            mingw-w64-x86_64-db
-            mingw-w64-x86_64-libevent
-            mingw-w64-x86_64-miniupnpc
-            mingw-w64-x86_64-zlib
-            mingw-w64-x86_64-rocksdb
-            mingw-w64-x86_64-sqlite3
-            mingw-w64-x86_64-autotools
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-boost
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-db
+            mingw-w64-ucrt-x86_64-libevent
+            mingw-w64-ucrt-x86_64-miniupnpc
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-rocksdb
+            mingw-w64-ucrt-x86_64-sqlite3
+            mingw-w64-ucrt-x86_64-autotools
 
       - name: Configure
         run: |
@@ -618,7 +618,7 @@ jobs:
             -DUSE_I2P_EMBEDDED=ON
 
       - name: Build libtor (embedded Tor static lib)
-        # Windows: msys2 default install puts everything in /mingw64,
+        # Windows: msys2 UCRT64 install puts everything in /ucrt64,
         # which is exactly the script's default. Just invoke it.
         # See v5.9.25-fork-detection run #466 for why this is needed.
         run: bash src/tor/build-libtor.sh

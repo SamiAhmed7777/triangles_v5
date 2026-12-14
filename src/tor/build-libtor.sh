@@ -189,6 +189,23 @@ echo "Configuring Tor static library build from: $TOR_SRC_DIR"
 # Even after the patches above, the configure script's shebang is
 # `#!/bin/sh` and MSYS2's /bin/sh is dash. Force bash so any
 # remaining edge cases parse the same way on every platform.
+# MSYS2 toolchain prefix. UCRT64 installs to /ucrt64, MINGW64 to /mingw64.
+# MSYS2 exports MSYSTEM_PREFIX and MINGW_PREFIX in its shells, but this script
+# can be run from a plain bash, so fall back to MSYSTEM and then /mingw64.
+if [ -z "${MINGW_PREFIX:-}" ]; then
+  if [ -n "${MSYSTEM_PREFIX:-}" ]; then
+    MINGW_PREFIX="${MSYSTEM_PREFIX}"
+  else
+    case "${MSYSTEM:-}" in
+      UCRT64) MINGW_PREFIX=/ucrt64 ;;
+      CLANG64) MINGW_PREFIX=/clang64 ;;
+      MINGW64) MINGW_PREFIX=/mingw64 ;;
+      *) MINGW_PREFIX=/mingw64 ;;
+    esac
+  fi
+fi
+export MINGW_PREFIX
+
 export CONFIG_SHELL="${CONFIG_SHELL:-$(command -v bash)}"
 "$CONFIG_SHELL" ./configure \
   --enable-static-tor \
@@ -199,9 +216,9 @@ export CONFIG_SHELL="${CONFIG_SHELL:-$(command -v bash)}"
   --disable-html-manual \
   --disable-unittests \
   --disable-tool-name-check \
-  --with-libevent-dir="${LIBEVENT_DIR:-/mingw64}" \
-  --with-openssl-dir="${OPENSSL_DIR:-/mingw64}" \
-  --with-zlib-dir="${ZLIB_DIR:-/mingw64}"
+  --with-libevent-dir="${LIBEVENT_DIR:-${MINGW_PREFIX:-/mingw64}}" \
+  --with-openssl-dir="${OPENSSL_DIR:-${MINGW_PREFIX:-/mingw64}}" \
+  --with-zlib-dir="${ZLIB_DIR:-${MINGW_PREFIX:-/mingw64}}"
 
 echo "Building Tor (libtor.a only — skip the helper tools like tor-resolve"
 echo "and tor-print-ed-signing-cert that pull in extra static OpenSSL and"

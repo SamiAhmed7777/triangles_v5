@@ -275,8 +275,17 @@ if(USE_I2P_EMBEDDED)
         # libs (e.g. boost_system) are header-only in newer versions and
         # won't have a .a file at all — that's fine, we skip them.
         if(NOT MINGW_PREFIX)
+            # Git-bash/MSYS2 shells export MINGW_PREFIX (/ucrt64, /mingw64, ...);
+            # otherwise derive it from MSYSTEM. Hardcoding /mingw64 breaks on a
+            # UCRT64 toolchain, where the libraries live under /ucrt64.
             if(DEFINED ENV{MINGW_PREFIX})
                 set(MINGW_PREFIX "$ENV{MINGW_PREFIX}")
+            elseif(DEFINED ENV{MSYSTEM_PREFIX})
+                set(MINGW_PREFIX "$ENV{MSYSTEM_PREFIX}")
+            elseif("$ENV{MSYSTEM}" STREQUAL "UCRT64")
+                set(MINGW_PREFIX "/ucrt64")
+            elseif("$ENV{MSYSTEM}" STREQUAL "CLANG64")
+                set(MINGW_PREFIX "/clang64")
             else()
                 set(MINGW_PREFIX "/mingw64")
             endif()
