@@ -28,8 +28,17 @@ bool syncFileHandle(QFile &f)
     if (!f.flush())
         return false;
 #if defined(Q_OS_WIN)
-    HANDLE h = reinterpret_cast<HANDLE>(f.handle());
-    return h != INVALID_HANDLE_VALUE && FlushFileBuffers(h);
+    // QFile::handle() is not a reliable Win32 HANDLE for FlushFileBuffers;
+    // reopen the written file by path and flush that handle.
+    const QString native = QDir::toNativeSeparators(f.fileName());
+    HANDLE h = CreateFileW(reinterpret_cast<LPCWSTR>(native.utf16()), GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+    const bool ok = FlushFileBuffers(h) != 0;
+    CloseHandle(h);
+    return ok;
 #else
     return ::fsync(f.handle()) == 0;
 #endif
