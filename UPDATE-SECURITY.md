@@ -5,17 +5,14 @@ Scope: `SamiAhmed7777/triangles_v5` (classic C++/Qt) and
 tests do not enable a downloader or installer, change any release job,
 or authorize a production signing key.
 
-## Current implementations
+## Implementations before this branch (superseded)
 
-- TRI7: `src/updater.rs` checks GitHub Releases at startup and every six
-  hours; the download requires a user action. It checks the release-note
-  SHA256 and payload format, provides platform-specific installation paths
-  and has a previous-executable restore path. Its own documentation
-  explicitly distinguishes integrity checks from signature authentication.
-- Classic: `scripts/sign-release.sh` and `doc/release-process.md`
-  describe detached PGP signatures and SHA256SUMS. The desktop code does
-  not expose an identified equivalent of the TRI7 updater. Release
-  distribution workflows are not in-wallet update clients.
+Before the authenticated-updater branch, TRI7's `src/updater.rs` checked
+GitHub Releases and release-note SHA256 digests (integrity, not signature
+authentication), and the classic desktop code had no in-wallet updater
+(only detached PGP release signing scripts). Both are superseded by the
+TUF-based implementation described under "Implementation status" below; no
+GitHub/release-note authentication fallback remains.
 
 ## Shared signed manifest specification
 
@@ -85,3 +82,33 @@ validate real package mappings. Before enabling restart installation:
 exercise interruption, restart, failed install, restore and data preservation
 on disposable Windows, macOS and Linux profiles. Use synthetic files only;
 no real wallets, funds, broadcast, or release publication.
+
+## Implementation status (authenticated updater branch)
+
+- **Classic** now verifies update metadata with The Update Framework 1.x via
+  the native `contrib/tri-update-verifier` helper built on the maintained AWS
+  Labs `tough` client (no maintained C++ TUF client exists). The Qt-facing
+  `src/update/updateclient.{h,cpp}` re-checks the shared post-authentication
+  policy (`updatepolicy.{h,cpp}`), persists the high-water mark durably before
+  staging, downloads into a private staging directory with length/SHA256
+  verification and partial cleanup, and offers explicit Check / Download /
+  Install / Restore actions plus a background-download preference. Restart
+  installation is refused and shown disabled. Installation and rollback touch
+  only the executable, its verified `.bak` backup and digest sidecar; wallet
+  and blockchain data are never modified, and rollback keeps the high-water
+  mark.
+- **Tests:** synthetic TUF fixtures generated with `python-tuf` 6.0.0
+  (`tests/update_tuf/generate_fixtures.py`) cover policy conformance, valid
+  selection, expiry, root rotation (valid and missing old signature), signature
+  thresholds, metadata rollback, tampered metadata/payloads, high-water
+  persistence failure, corrupt state, background download preference,
+  restart-install refusal, install safety guards, rollback and data
+  preservation. CI runs the updater suite on Linux, Windows and macOS with the
+  helper built from source. No production trust root is shipped; without one,
+  managed updates report unavailable and stage nothing.
+- **Remaining blockers before production enablement:** offline production
+  root/release key ceremony and threshold policy, real TUF repository hosting
+  at the configured endpoints, reviewed production package/asset mappings and
+  helper packaging per platform, independent review of restart-install and
+  clean shutdown, and validation with production keys. Synthetic tests cover
+  the verification and replacement logic, not a production signing ceremony.

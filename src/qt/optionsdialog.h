@@ -5,6 +5,10 @@
 
 class QLineEdit;
 class QLabel;
+class QCheckBox;
+class QPushButton;
+
+namespace update { class UpdateManager; }
 
 namespace Ui {
 class OptionsDialog;
@@ -71,6 +75,14 @@ private:
     QLabel *dataDirFreeSpaceLabel;
     QString m_currentDataDir;
     QString m_pendingDataDir;
+
+    // Authenticated software updates (built programmatically)
+    update::UpdateManager *m_updateMgr;
+    QLabel *m_updateStatusLabel;
+    QPushButton *m_updateDownloadButton;
+    QPushButton *m_updateInstallButton;
+    QCheckBox *m_updateBackgroundCheck;
+    QString m_updateStagedPath;
 };
 
 #endif // OPTIONSDIALOG_H

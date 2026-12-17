@@ -1,0 +1,57 @@
+#ifndef TRIANGLES_UPDATE_POLICY_H
+#define TRIANGLES_UPDATE_POLICY_H
+
+#include <QByteArray>
+#include <QJsonObject>
+#include <QString>
+#include <QVector>
+#include <QtGlobal>
+
+namespace update {
+
+struct Version {
+    QVector<quint64> parts;
+    QString canonical() const;
+    bool operator==(const Version &o) const { return parts == o.parts; }
+    bool operator<(const Version &o) const;
+    bool operator>(const Version &o) const { return o < *this; }
+    bool operator<=(const Version &o) const { return !(o < *this); }
+    bool operator>=(const Version &o) const { return !(*this < o); }
+};
+
+int componentsForProduct(const QString &product);
+bool parseVersion(int components, const QString &value, Version &out, QString *err = nullptr);
+QString sha256Hex(const QByteArray &data);
+bool isHex64(const QString &value);
+
+struct TargetCustom {
+    int schema = 0;
+    QString product;
+    QString channel;
+    QString version;
+    QString platform;
+    QString package;
+};
+
+bool parseCustom(const QJsonObject &obj, TargetCustom &out, QString *err = nullptr);
+
+struct LocalPolicy {
+    QString product;
+    QString channel;
+    QString platform;
+    QString package;
+    QString installed;
+    QString highWater;
+};
+
+/// Post-authentication target policy (mirrors tests/update_policy and
+/// UPDATE-SECURITY.md). Returns false with *err set on any refusal.
+bool checkTargetMetadata(const LocalPolicy &local, const TargetCustom &custom,
+                         quint64 length, const QString &sha256, QString *err = nullptr);
+bool checkPayloadIntegrity(quint64 length, const QString &sha256,
+                           const QByteArray &payload, QString *err = nullptr);
+QString currentPlatform();
+
+} // namespace update
+
+#endif // TRIANGLES_UPDATE_POLICY_H

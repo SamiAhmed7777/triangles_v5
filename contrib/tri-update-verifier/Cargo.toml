@@ -1,0 +1,15 @@
+[package]
+name = "tri-update-verifier"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Offline TUF 1.x metadata/target verifier helper for the classic Triangles desktop wallet"
+
+[dependencies]
+tough = { version = "0.24.1", default-features = false, features = ["http"] }
+tokio = { version = "1", features = ["rt"] }
+url = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+futures-util = "0.3"

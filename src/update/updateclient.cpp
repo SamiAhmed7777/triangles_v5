@@ -1,0 +1,758 @@
+#include "updateclient.h"
+
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonValue>
+
+#include <cstdio>
+#include <filesystem>
+
+#if defined(Q_OS_WIN)
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace update {
+
+namespace {
+
+bool syncFileHandle(QFile &f)
+{
+    if (!f.flush())
+        return false;
+#if defined(Q_OS_WIN)
+    HANDLE h = reinterpret_cast<HANDLE>(f.handle());
+    return h != INVALID_HANDLE_VALUE && FlushFileBuffers(h);
+#else
+    return ::fsync(f.handle()) == 0;
+#endif
+}
+
+bool atomicReplace(const QString &src, const QString &dst)
+{
+#if defined(Q_OS_WIN)
+    return MoveFileExW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(src).utf16()),
+                       reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(dst).utf16()),
+                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    return ::rename(QFile::encodeName(src).constData(), QFile::encodeName(dst).constData()) == 0;
+#endif
+}
+
+bool copyFileDurable(const QString &src, const QString &dst, QString *err)
+{
+    QFile in(src);
+    if (!in.open(QIODevice::ReadOnly)) {
+        if (err) *err = QStringLiteral("read %1: %2").arg(src, in.errorString());
+        return false;
+    }
+    QFile out(dst);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (err) *err = QStringLiteral("write %1: %2").arg(dst, out.errorString());
+        return false;
+    }
+    while (!in.atEnd()) {
+        const QByteArray chunk = in.read(256 * 1024);
+        if (chunk.isEmpty() && in.error() != QFileDevice::NoError) {
+            if (err) *err = QStringLiteral("read %1: %2").arg(src, in.errorString());
+            return false;
+        }
+        if (out.write(chunk) != chunk.size()) {
+            if (err) *err = QStringLiteral("write %1: %2").arg(dst, out.errorString());
+            return false;
+        }
+    }
+    if (!syncFileHandle(out)) {
+        if (err) *err = QStringLiteral("sync %1").arg(dst);
+        return false;
+    }
+    return true;
+}
+
+bool parseProgressLine(const QByteArray &line, quint64 *received, quint64 *total)
+{
+    const QList<QByteArray> parts = line.trimmed().split(' ');
+    if (parts.size() == 3 && parts[0] == "progress") {
+        bool ok1 = false, ok2 = false;
+        const quint64 r = parts[1].toULongLong(&ok1);
+        const quint64 t = parts[2].toULongLong(&ok2);
+        if (ok1 && ok2) {
+            *received = r;
+            *total = t;
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+UpdateManager::Config UpdateManager::defaultConfig(const QString &profileDir,
+                                                   const QString &appDir,
+                                                   const QString &installedVersion)
+{
+    Config c;
+    c.profileDir = profileDir;
+    c.appDir = appDir;
+    c.installed = installedVersion;
+    c.platform = currentPlatform();
+    c.package = QStringLiteral("package");
+    c.trustRoot = QDir(appDir).filePath(QStringLiteral("trust/triangles_v5-update-root.json"));
+    c.metadataUrl = QStringLiteral("https://updates.cryptographic-triangles.org/triangles_v5/metadata/");
+    c.targetsUrl = QStringLiteral("https://updates.cryptographic-triangles.org/triangles_v5/targets/");
+    return c;
+}
+
+UpdateManager::UpdateManager(const Config &cfg, QObject *parent)
+    : QObject(parent), m_cfg(cfg)
+{
+    m_statePath = QDir(cfg.profileDir).filePath(QStringLiteral("updates/state.json"));
+    m_stagingDir = QDir(cfg.profileDir).filePath(QStringLiteral("updates/staging"));
+    m_datastoreDir = QDir(cfg.profileDir).filePath(QStringLiteral("updates/tuf"));
+}
+
+UpdateManager::~UpdateManager()
+{
+    if (m_proc) {
+        m_proc->disconnect(this);
+        m_proc->kill();
+        m_proc->waitForFinished(2000);
+        delete m_proc;
+        m_proc = nullptr;
+    }
+}
+
+QString UpdateManager::statePath() const { return m_statePath; }
+QString UpdateManager::stagingDir() const { return m_stagingDir; }
+
+QString UpdateManager::backupPath(const QString &exePath)
+{
+    return exePath + QStringLiteral(".bak");
+}
+
+QString UpdateManager::backupDigestPath(const QString &backupPath)
+{
+    return backupPath + QStringLiteral(".sha256");
+}
+
+QString UpdateManager::verifierPath() const
+{
+    if (!m_cfg.verifierPath.isEmpty())
+        return m_cfg.verifierPath;
+    const QString env = qEnvironmentVariable("TRIANGLES_UPDATE_VERIFIER");
+    if (!env.isEmpty())
+        return env;
+#if defined(Q_OS_WIN)
+    return QDir(m_cfg.appDir).filePath(QStringLiteral("tri-update-verifier.exe"));
+#else
+    return QDir(m_cfg.appDir).filePath(QStringLiteral("tri-update-verifier"));
+#endif
+}
+
+QString UpdateManager::effectiveHighWater() const
+{
+    const QString installed = m_cfg.installed;
+    if (m_highWater.isEmpty())
+        return installed;
+    Version hw, inst;
+    if (!parseVersion(componentsForProduct(QStringLiteral("triangles_v5")), m_highWater, hw))
+        return installed;
+    if (!parseVersion(componentsForProduct(QStringLiteral("triangles_v5")), installed, inst))
+        return m_highWater;
+    return (inst > hw) ? installed : m_highWater;
+}
+
+bool UpdateManager::loadState(QString *err)
+{
+    m_corrupt = false;
+    QFile f(m_statePath);
+    if (!f.exists())
+        return true;
+    if (!f.open(QIODevice::ReadOnly)) {
+        m_corrupt = true;
+        if (err) *err = QStringLiteral("update state is unreadable: %1").arg(f.errorString());
+        return false;
+    }
+    QJsonParseError pe;
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &pe);
+    if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
+        m_corrupt = true;
+        if (err) *err = QStringLiteral("update state is unreadable");
+        return false;
+    }
+    const QJsonObject o = doc.object();
+    if (o.value(QStringLiteral("product")).toString() != QStringLiteral("triangles_v5")) {
+        m_corrupt = true;
+        if (err) *err = QStringLiteral("update state belongs to another product");
+        return false;
+    }
+    const QString hw = o.value(QStringLiteral("highest_verified_version")).toString();
+    if (!hw.isEmpty()) {
+        Version v;
+        if (!parseVersion(4, hw, v)) {
+            m_corrupt = true;
+            if (err) *err = QStringLiteral("update state has a malformed high-water mark");
+            return false;
+        }
+        m_highWater = hw;
+    }
+    m_skipped = o.value(QStringLiteral("skipped_version")).toString();
+    m_lastCheck = (quint64)o.value(QStringLiteral("last_check_epoch")).toDouble();
+    m_background = o.value(QStringLiteral("background_download")).toBool(false);
+    // install_on_restart is always forced off until independently reviewed.
+    return true;
+}
+
+bool UpdateManager::writeStateDurable(const QJsonObject &obj, QString *err)
+{
+    const QFileInfo fi(m_statePath);
+    QDir dir(fi.absolutePath());
+    if (!dir.exists() && !QDir().mkpath(dir.absolutePath())) {
+        if (err) *err = QStringLiteral("create update state dir failed");
+        return false;
+    }
+    const QString tmp = m_statePath + QStringLiteral(".tmp.%1").arg(QCoreApplication::applicationPid());
+    QFile::remove(tmp);
+    QFile f(tmp);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (err) *err = QStringLiteral("create update state temp: %1").arg(f.errorString());
+        return false;
+    }
+    const QByteArray bytes = QJsonDocument(obj).toJson(QJsonDocument::Indented);
+    if (f.write(bytes) != bytes.size()) {
+        if (err) *err = QStringLiteral("write update state: %1").arg(f.errorString());
+        f.close();
+        QFile::remove(tmp);
+        return false;
+    }
+    if (!syncFileHandle(f)) {
+        if (err) *err = QStringLiteral("sync update state failed");
+        f.close();
+        QFile::remove(tmp);
+        return false;
+    }
+    f.close();
+#if defined(Q_OS_WIN)
+    QFile::remove(m_statePath);
+#endif
+    if (!atomicReplace(tmp, m_statePath)) {
+        QFile::remove(tmp);
+        if (err) *err = QStringLiteral("replace update state failed");
+        return false;
+    }
+    return true;
+}
+
+bool UpdateManager::saveState(QString *err)
+{
+    if (m_corrupt) {
+        if (err) *err = QStringLiteral("update state is unreadable; refusing to overwrite");
+        return false;
+    }
+    QJsonObject o;
+    o.insert(QStringLiteral("product"), QStringLiteral("triangles_v5"));
+    o.insert(QStringLiteral("highest_verified_version"), m_highWater);
+    o.insert(QStringLiteral("skipped_version"), m_skipped);
+    o.insert(QStringLiteral("last_check_epoch"), (double)QDateTime::currentSecsSinceEpoch());
+    o.insert(QStringLiteral("background_download"), m_background);
+    o.insert(QStringLiteral("install_on_restart"), false);
+    return writeStateDurable(o, err);
+}
+
+bool UpdateManager::setBackgroundDownload(bool enabled, QString *err)
+{
+    if (m_corrupt) {
+        if (err) *err = QStringLiteral("update state is unreadable");
+        return false;
+    }
+    m_background = enabled;
+    return saveState(err);
+}
+
+bool UpdateManager::setInstallOnRestart(bool enabled, QString *err)
+{
+    if (enabled) {
+        if (err)
+            *err = QStringLiteral(
+                "install-on-restart is disabled until signing, packaging and clean-shutdown "
+                "behavior are independently reviewed and validated");
+        return false;
+    }
+    return saveState(err);
+}
+
+QStringList UpdateManager::baseArgs() const
+{
+    return {
+        QStringLiteral("--trust-root"), m_cfg.trustRoot,
+        QStringLiteral("--metadata-url"), m_cfg.metadataUrl,
+        QStringLiteral("--targets-url"), m_cfg.targetsUrl,
+        QStringLiteral("--datastore"), m_datastoreDir
+    };
+}
+
+bool UpdateManager::runVerifier(const QStringList &args, QJsonObject *out, QString *err,
+                                const std::function<void(quint64, quint64)> &progress)
+{
+    const QString vp = verifierPath();
+    if (!QFileInfo::exists(vp)) {
+        if (err) *err = QStringLiteral("update verifier helper is not installed");
+        return false;
+    }
+    QProcess proc;
+    proc.setProcessChannelMode(QProcess::SeparateChannels);
+    QByteArray errBuf;
+    auto drain = [&]() {
+        errBuf += proc.readAllStandardError();
+        int idx;
+        while ((idx = errBuf.indexOf('\n')) >= 0) {
+            const QByteArray line = errBuf.left(idx);
+            errBuf.remove(0, idx + 1);
+            quint64 r = 0, t = 0;
+            if (progress && parseProgressLine(line, &r, &t))
+                progress(r, t);
+        }
+    };
+    proc.start(vp, args);
+    if (!proc.waitForStarted(5000)) {
+        if (err) *err = QStringLiteral("start update verifier: %1").arg(proc.errorString());
+        return false;
+    }
+    QElapsedTimer timer;
+    timer.start();
+    while (proc.state() != QProcess::NotRunning && timer.elapsed() < 120000) {
+        proc.waitForFinished(50);
+        drain();
+    }
+    if (proc.state() != QProcess::NotRunning) {
+        proc.kill();
+        proc.waitForFinished(2000);
+        if (err) *err = QStringLiteral("update verifier timed out");
+        return false;
+    }
+    drain();
+    const QByteArray outBytes = proc.readAllStandardOutput();
+    QJsonParseError pe;
+    const QJsonDocument doc = QJsonDocument::fromJson(outBytes, &pe);
+    if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (err) *err = QStringLiteral("update verifier returned malformed output");
+        return false;
+    }
+    const QJsonObject obj = doc.object();
+    if (proc.exitCode() != 0 || !obj.value(QStringLiteral("ok")).toBool(false)) {
+        const QString msg = obj.value(QStringLiteral("error")).toString(
+            QStringLiteral("update verification failed"));
+        if (err) *err = msg;
+        return false;
+    }
+    if (out) *out = obj;
+    return true;
+}
+
+bool UpdateManager::checkForUpdates(Release *out, bool *available, QString *err)
+{
+    if (available) *available = false;
+    if (m_corrupt) {
+        if (err) *err = QStringLiteral("update state is unreadable; refusing managed updates");
+        return false;
+    }
+    if (m_cfg.trustRoot.isEmpty() || !QFileInfo::exists(m_cfg.trustRoot)) {
+        if (err) *err = QStringLiteral(
+            "managed updates unavailable: no trusted update root installed in this build");
+        return false;
+    }
+    if (m_cfg.metadataUrl.isEmpty() || m_cfg.targetsUrl.isEmpty()) {
+        if (err) *err = QStringLiteral("managed updates unavailable: no update repository configured");
+        return false;
+    }
+    QStringList args = {QStringLiteral("check")};
+    args << baseArgs();
+    args << QStringLiteral("--product") << QStringLiteral("triangles_v5")
+         << QStringLiteral("--channel") << QStringLiteral("stable")
+         << QStringLiteral("--platform") << (m_cfg.platform.isEmpty() ? currentPlatform() : m_cfg.platform)
+         << QStringLiteral("--package") << m_cfg.package
+         << QStringLiteral("--installed") << m_cfg.installed
+         << QStringLiteral("--high-water") << effectiveHighWater();
+    QJsonObject obj;
+    if (!runVerifier(args, &obj, err))
+        return false;
+    if (!obj.value(QStringLiteral("available")).toBool(false)) {
+        m_lastCheck = (quint64)QDateTime::currentSecsSinceEpoch();
+        QString ignored;
+        saveState(&ignored);
+        if (available) *available = false;
+        return true;
+    }
+    const QJsonObject t = obj.value(QStringLiteral("target")).toObject();
+    TargetCustom custom;
+    QJsonObject customObj;
+    customObj.insert(QStringLiteral("schema"), 1);
+    customObj.insert(QStringLiteral("product"), t.value(QStringLiteral("product")).toString());
+    customObj.insert(QStringLiteral("channel"), t.value(QStringLiteral("channel")).toString());
+    customObj.insert(QStringLiteral("version"), t.value(QStringLiteral("version")).toString());
+    customObj.insert(QStringLiteral("platform"), t.value(QStringLiteral("platform")).toString());
+    customObj.insert(QStringLiteral("package"), t.value(QStringLiteral("package")).toString());
+    if (!parseCustom(customObj, custom, err))
+        return false;
+    const quint64 length = (quint64)t.value(QStringLiteral("length")).toDouble();
+    const QString sha = t.value(QStringLiteral("sha256")).toString().toLower();
+    LocalPolicy local;
+    local.product = QStringLiteral("triangles_v5");
+    local.channel = QStringLiteral("stable");
+    local.platform = m_cfg.platform.isEmpty() ? currentPlatform() : m_cfg.platform;
+    local.package = m_cfg.package;
+    local.installed = m_cfg.installed;
+    local.highWater = effectiveHighWater();
+    if (!checkTargetMetadata(local, custom, length, sha, err))
+        return false;
+
+    Release rel;
+    parseVersion(4, custom.version, rel.version);
+    rel.versionString = custom.version;
+    rel.targetName = t.value(QStringLiteral("target_name")).toString();
+    rel.sha256 = sha;
+    rel.product = custom.product;
+    rel.channel = custom.channel;
+    rel.platform = custom.platform;
+    rel.package = custom.package;
+    rel.length = length;
+    if (rel.targetName.isEmpty() || rel.targetName.contains('/') || rel.targetName.contains('\\') ||
+        rel.targetName.contains(QStringLiteral(".."))) {
+        if (err) *err = QStringLiteral("unsafe target name");
+        return false;
+    }
+
+    // Durable high-water mark BEFORE any staging. A failed save blocks the
+    // update entirely.
+    Version currentHw;
+    const bool haveHw = parseVersion(4, effectiveHighWater(), currentHw);
+    if (!haveHw || rel.version > currentHw) {
+        const QString prev = m_highWater;
+        m_highWater = custom.version;
+        if (!saveState(err)) {
+            m_highWater = prev;
+            return false;
+        }
+    } else if (!saveState(err)) {
+        return false;
+    }
+    m_lastCheck = (quint64)QDateTime::currentSecsSinceEpoch();
+    m_release = rel;
+    m_haveRelease = true;
+    if (out) *out = rel;
+    if (available) *available = true;
+    return true;
+}
+
+bool UpdateManager::requireReadyForStaging(const Release &rel, QString *err) const
+{
+    if (m_corrupt) {
+        if (err) *err = QStringLiteral("update state is unreadable; refusing to stage");
+        return false;
+    }
+    if (!m_haveRelease || m_release.targetName != rel.targetName || m_release.sha256 != rel.sha256) {
+        if (err) *err = QStringLiteral("no authenticated release is staged for this target");
+        return false;
+    }
+    Version hw;
+    if (m_highWater.isEmpty() || !parseVersion(4, m_highWater, hw)) {
+        if (err) *err = QStringLiteral("high-water mark is not durably recorded; refusing to stage");
+        return false;
+    }
+    if (rel.version < hw) {
+        if (err) *err = QStringLiteral("target is below the durable high-water mark");
+        return false;
+    }
+    return true;
+}
+
+bool UpdateManager::verifyStagedFile(const QString &path, const Release &rel, QString *err) const
+{
+    QFile f(path);
+    if (!f.exists()) {
+        if (err) *err = QStringLiteral("staged payload is missing");
+        return false;
+    }
+    if ((quint64)f.size() != rel.length) {
+        if (err) *err = QStringLiteral("staged payload length mismatch");
+        return false;
+    }
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (err) *err = QStringLiteral("open staged payload: %1").arg(f.errorString());
+        return false;
+    }
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    if (!h.addData(&f)) {
+        if (err) *err = QStringLiteral("hash staged payload failed");
+        return false;
+    }
+    if (QString::fromLatin1(h.result().toHex()) != rel.sha256.toLower()) {
+        if (err) *err = QStringLiteral("staged payload SHA256 mismatch");
+        return false;
+    }
+    return true;
+}
+
+bool UpdateManager::downloadUpdate(const Release &rel, QString *stagedPath, QString *err,
+                                   const std::function<void(quint64, quint64)> &progress)
+{
+    if (!requireReadyForStaging(rel, err))
+        return false;
+    if (!QDir().mkpath(m_stagingDir)) {
+        if (err) *err = QStringLiteral("create staging dir failed");
+        return false;
+    }
+#if !defined(Q_OS_WIN)
+    QFile::setPermissions(m_stagingDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                           QFileDevice::ExeOwner);
+#endif
+    QStringList args = {QStringLiteral("download")};
+    args << baseArgs()
+         << QStringLiteral("--product") << rel.product
+         << QStringLiteral("--channel") << rel.channel
+         << QStringLiteral("--platform") << rel.platform
+         << QStringLiteral("--package") << rel.package
+         << QStringLiteral("--version") << rel.versionString
+         << QStringLiteral("--target-name") << rel.targetName
+         << QStringLiteral("--length") << QString::number(rel.length)
+         << QStringLiteral("--sha256") << rel.sha256
+         << QStringLiteral("--staging") << m_stagingDir;
+    QJsonObject obj;
+    if (!runVerifier(args, &obj, err, progress)) {
+        // No failed partial payload is retained.
+        QDir(m_stagingDir).remove(rel.targetName);
+        QDir(m_stagingDir).remove(QStringLiteral(".%1.part").arg(rel.targetName));
+        return false;
+    }
+    const QString path = obj.value(QStringLiteral("path")).toString();
+    if (path.isEmpty()) {
+        if (err) *err = QStringLiteral("update verifier returned no staged path");
+        return false;
+    }
+    if (!verifyStagedFile(path, rel, err)) {
+        QFile::remove(path);
+        return false;
+    }
+    if (stagedPath) *stagedPath = path;
+    return true;
+}
+
+void UpdateManager::startDownload(const Release &rel)
+{
+    if (isDownloading()) {
+        emit downloadFinished(false, QStringLiteral("a download is already running"));
+        return;
+    }
+    QString err;
+    if (!requireReadyForStaging(rel, &err)) {
+        emit downloadFinished(false, err);
+        return;
+    }
+    if (!QDir().mkpath(m_stagingDir)) {
+        emit downloadFinished(false, QStringLiteral("create staging dir failed"));
+        return;
+    }
+#if !defined(Q_OS_WIN)
+    QFile::setPermissions(m_stagingDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                           QFileDevice::ExeOwner);
+#endif
+    QStringList args = {QStringLiteral("download")};
+    args << baseArgs()
+         << QStringLiteral("--product") << rel.product
+         << QStringLiteral("--channel") << rel.channel
+         << QStringLiteral("--platform") << rel.platform
+         << QStringLiteral("--package") << rel.package
+         << QStringLiteral("--version") << rel.versionString
+         << QStringLiteral("--target-name") << rel.targetName
+         << QStringLiteral("--length") << QString::number(rel.length)
+         << QStringLiteral("--sha256") << rel.sha256
+         << QStringLiteral("--staging") << m_stagingDir;
+    m_stderrBuf.clear();
+    m_pendingPath.clear();
+    m_proc = new QProcess(this);
+    m_proc->setProcessChannelMode(QProcess::SeparateChannels);
+    connect(m_proc, &QProcess::readyReadStandardError, this, [this]() {
+        m_stderrBuf += m_proc->readAllStandardError();
+        int idx;
+        while ((idx = m_stderrBuf.indexOf('\n')) >= 0) {
+            const QByteArray line = m_stderrBuf.left(idx);
+            m_stderrBuf.remove(0, idx + 1);
+            quint64 r = 0, t = 0;
+            if (parseProgressLine(line, &r, &t))
+                emit downloadProgress(r, t);
+        }
+    });
+    connect(m_proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, rel](int code, QProcess::ExitStatus status) {
+        m_stderrBuf += m_proc->readAllStandardError();
+        const QByteArray outBytes = m_proc->readAllStandardOutput();
+        m_proc->deleteLater();
+        m_proc = nullptr;
+        QJsonParseError pe;
+        const QJsonDocument doc = QJsonDocument::fromJson(outBytes, &pe);
+        if (status != QProcess::NormalExit || code != 0 || pe.error != QJsonParseError::NoError ||
+            !doc.isObject() || !doc.object().value(QStringLiteral("ok")).toBool(false)) {
+            const QString msg = doc.isObject()
+                ? doc.object().value(QStringLiteral("error")).toString(
+                      QStringLiteral("update verification failed"))
+                : QStringLiteral("update verifier returned malformed output");
+            QDir(m_stagingDir).remove(rel.targetName);
+            QDir(m_stagingDir).remove(QStringLiteral(".%1.part").arg(rel.targetName));
+            emit downloadFinished(false, msg);
+            return;
+        }
+        const QString path = doc.object().value(QStringLiteral("path")).toString();
+        QString err;
+        if (path.isEmpty() || !verifyStagedFile(path, rel, &err)) {
+            if (!path.isEmpty())
+                QFile::remove(path);
+            emit downloadFinished(false, err.isEmpty() ? QStringLiteral("staged payload missing") : err);
+            return;
+        }
+        emit downloadFinished(true, path);
+    });
+    m_proc->start(verifierPath(), args);
+}
+
+bool UpdateManager::canInstall(bool broadcastBusy, bool stakingTransition, bool walletWriting,
+                               bool dbShuttingDown, QString *err) const
+{
+    if (broadcastBusy) {
+        if (err) *err = QStringLiteral("a send/broadcast is in flight — update deferred");
+        return false;
+    }
+    if (stakingTransition) {
+        if (err) *err = QStringLiteral("staking transition in progress — update deferred");
+        return false;
+    }
+    if (walletWriting) {
+        if (err) *err = QStringLiteral("wallet write in progress — update deferred");
+        return false;
+    }
+    if (dbShuttingDown) {
+        if (err) *err = QStringLiteral("database shutdown in progress — update deferred");
+        return false;
+    }
+    return true;
+}
+
+bool UpdateManager::installUpdate(const QString &stagedPath, const QString &exePath,
+                                  bool broadcastBusy, bool stakingTransition, bool walletWriting,
+                                  bool dbShuttingDown, QString *err)
+{
+    if (!canInstall(broadcastBusy, stakingTransition, walletWriting, dbShuttingDown, err))
+        return false;
+    if (!m_haveRelease) {
+        if (err) *err = QStringLiteral("no authenticated update is ready to install");
+        return false;
+    }
+    const Release rel = m_release;
+    if (QFileInfo(stagedPath).fileName() != rel.targetName) {
+        if (err) *err = QStringLiteral("staged payload name does not match the authenticated target");
+        return false;
+    }
+    if (!verifyStagedFile(stagedPath, rel, err)) {
+        return false;
+    }
+    const QFileInfo exeFi(exePath);
+    if (!exeFi.exists()) {
+        if (err) *err = QStringLiteral("target executable does not exist");
+        return false;
+    }
+    const QString backup = backupPath(exePath);
+    if (!copyFileDurable(exePath, backup, err))
+        return false;
+    QFile bf(backup);
+    if (!bf.open(QIODevice::ReadOnly)) {
+        if (err) *err = QStringLiteral("read backup failed");
+        return false;
+    }
+    const QString backupSha =
+        QString::fromLatin1(QCryptographicHash::hash(bf.readAll(), QCryptographicHash::Sha256).toHex());
+    bf.close();
+    QFile sidecar(backupDigestPath(backup));
+    if (!sidecar.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (err) *err = QStringLiteral("write backup digest failed");
+        return false;
+    }
+    sidecar.write((backupSha + QStringLiteral("\n")).toUtf8());
+    if (!syncFileHandle(sidecar)) {
+        sidecar.close();
+        if (err) *err = QStringLiteral("sync backup digest failed");
+        return false;
+    }
+    sidecar.close();
+
+    const QString stagedNew = exeFi.absolutePath() + QStringLiteral("/.") +
+                              exeFi.fileName() + QStringLiteral(".new");
+    QFile::remove(stagedNew);
+    if (!copyFileDurable(stagedPath, stagedNew, err))
+        return false;
+#if !defined(Q_OS_WIN)
+    QFile::setPermissions(stagedNew, QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                        QFileDevice::ExeOwner);
+#endif
+    if (!atomicReplace(stagedNew, exePath)) {
+        QFile::remove(stagedNew);
+        if (err) *err = QStringLiteral("replace executable failed");
+        return false;
+    }
+    return true;
+}
+
+bool UpdateManager::rollback(const QString &exePath, QString *err)
+{
+    const QString backup = backupPath(exePath);
+    if (!QFileInfo::exists(backup)) {
+        if (err) *err = QStringLiteral("no previous version kept at %1").arg(backup);
+        return false;
+    }
+    const QString side = backupDigestPath(backup);
+    if (QFileInfo::exists(side)) {
+        QFile sf(side);
+        if (!sf.open(QIODevice::ReadOnly)) {
+            if (err) *err = QStringLiteral("read backup digest failed");
+            return false;
+        }
+        const QString expected = QString::fromUtf8(sf.readAll()).trimmed().toLower();
+        sf.close();
+        QFile bf(backup);
+        if (!bf.open(QIODevice::ReadOnly)) {
+            if (err) *err = QStringLiteral("read backup failed");
+            return false;
+        }
+        const QString actual =
+            QString::fromLatin1(QCryptographicHash::hash(bf.readAll(), QCryptographicHash::Sha256).toHex());
+        bf.close();
+        if (expected.isEmpty() || actual != expected) {
+            if (err) *err = QStringLiteral("previous executable backup failed its SHA256 check");
+            return false;
+        }
+    }
+    const QFileInfo exeFi(exePath);
+    const QString staged = exeFi.absolutePath() + QStringLiteral("/.") + exeFi.fileName() +
+                           QStringLiteral(".restore");
+    QFile::remove(staged);
+    if (!copyFileDurable(backup, staged, err))
+        return false;
+#if !defined(Q_OS_WIN)
+    QFile::setPermissions(staged, QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                     QFileDevice::ExeOwner);
+#endif
+    if (!atomicReplace(staged, exePath)) {
+        QFile::remove(staged);
+        if (err) *err = QStringLiteral("restore executable failed");
+        return false;
+    }
+    // Deliberately do NOT reset the update high-water mark on local rollback.
+    return true;
+}
+
+} // namespace update

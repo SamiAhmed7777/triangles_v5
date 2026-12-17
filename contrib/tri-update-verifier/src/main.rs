@@ -1,0 +1,398 @@
+//! Offline TUF 1.x verifier helper for the classic Triangles desktop wallet.
+//!
+//! The C++/Qt wallet shells out to this native binary because there is no
+//! maintained C++ TUF client. This helper uses the maintained AWS Labs
+//! `tough` implementation (TUF 1.0.x): root rotation, thresholds, expiry,
+//! metadata rollback (durable datastore) and target length/SHA256.
+//!
+//! Commands:
+//!   tri-update-verifier check --trust-root F --metadata-url U --targets-url U
+//!       --datastore D --platform P --package K --installed V --high-water V
+//!   tri-update-verifier download ... --target-name N --version V --length N
+//!       --sha256 H --staging DIR
+//!
+//! All output is one JSON object on stdout; errors exit non-zero with
+//! {"ok":false,"error":"..."}. Progress is emitted on stderr as
+//! `progress <received> <total>`.
+
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use tough::{ExpirationEnforcement, Limits, RepositoryLoader, TargetName};
+use url::Url;
+
+const MAX_TARGET_BYTES: u64 = 512 * 1024 * 1024;
+const SCHEMA: i64 = 1;
+const CHANNEL: &str = "stable";
+
+fn fail(msg: &str) -> ! {
+    let v = json!({"ok": false, "error": msg});
+    println!("{}", serde_json::to_string(&v).unwrap());
+    std::process::exit(1);
+}
+
+fn parse_flags(args: &[String]) -> HashMap<String, String> {
+    let mut m = HashMap::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if let Some(k) = a.strip_prefix("--") {
+            if i + 1 >= args.len() {
+                fail(&format!("missing value for --{k}"));
+            }
+            m.insert(k.to_string(), args[i + 1].clone());
+            i += 2;
+        } else {
+            fail(&format!("unexpected argument: {a}"));
+        }
+    }
+    m
+}
+
+fn need<'a>(f: &'a HashMap<String, String>, key: &str) -> &'a str {
+    match f.get(key) {
+        Some(v) if !v.is_empty() => v.as_str(),
+        _ => fail(&format!("missing --{key}")),
+    }
+}
+
+fn version_tuple(components: usize, value: &str) -> Result<Vec<u64>, String> {
+    let parts: Vec<&str> = value.split('.').collect();
+    if parts.len() != components {
+        return Err("noncanonical version".into());
+    }
+    let mut out = Vec::with_capacity(components);
+    for p in parts {
+        if p.is_empty() || p.len() > 9 || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("noncanonical version".into());
+        }
+        if p.len() > 1 && p.starts_with('0') {
+            return Err("noncanonical version".into());
+        }
+        out.push(p.parse::<u64>().map_err(|_| "noncanonical version".to_string())?);
+    }
+    Ok(out)
+}
+
+fn components_for(product: &str) -> usize {
+    if product == "triangles_v5" {
+        4
+    } else {
+        3
+    }
+}
+
+#[derive(Debug)]
+struct Custom {
+    schema: i64,
+    product: String,
+    channel: String,
+    version: String,
+    platform: String,
+    package: String,
+}
+
+fn parse_custom(custom: &HashMap<String, Value>) -> Result<Custom, String> {
+    const FIELDS: [&str; 6] = ["schema", "product", "channel", "version", "platform", "package"];
+    if custom.len() != FIELDS.len() || !FIELDS.iter().all(|f| custom.contains_key(*f)) {
+        return Err("unsupported schema".into());
+    }
+    let schema = match custom.get("schema") {
+        Some(Value::Number(n)) if n.is_i64() || n.is_u64() => {
+            n.as_i64().ok_or_else(|| "unsupported schema".to_string())?
+        }
+        _ => return Err("unsupported schema".into()),
+    };
+    if schema != SCHEMA {
+        return Err("unsupported schema".into());
+    }
+    let s = |k: &str| -> Result<String, String> {
+        custom
+            .get(k)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| "unsupported schema".to_string())
+    };
+    Ok(Custom {
+        schema,
+        product: s("product")?,
+        channel: s("channel")?,
+        version: s("version")?,
+        platform: s("platform")?,
+        package: s("package")?,
+    })
+}
+
+fn target_sha256(t: &tough::schema::Target) -> String {
+    t.hashes
+        .sha256
+        .clone()
+        .into_vec()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn hex_decode(s: &str) -> Result<Vec<u8>, String> {
+    if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("invalid digest".into());
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(|_| "invalid digest".to_string()))
+        .collect()
+}
+
+fn load_repository(f: &HashMap<String, String>) -> Result<tough::Repository, String> {
+    let trust_root = Path::new(need(f, "trust-root"));
+    let meta_url = Url::parse(need(f, "metadata-url")).map_err(|e| format!("metadata url: {e}"))?;
+    let targets_url = Url::parse(need(f, "targets-url")).map_err(|e| format!("targets url: {e}"))?;
+    for u in [&meta_url, &targets_url] {
+        if u.scheme() != "https" && u.scheme() != "file" {
+            return Err(format!("refusing non-https update repository: {}", u.scheme()));
+        }
+    }
+    let meta = std::fs::metadata(trust_root)
+        .map_err(|e| format!("trusted update root unavailable: {e}"))?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > 1024 * 1024 {
+        return Err("trusted update root is missing or malformed".into());
+    }
+    let root_bytes =
+        std::fs::read(trust_root).map_err(|e| format!("read trusted update root: {e}"))?;
+    let datastore = PathBuf::from(need(f, "datastore"));
+    std::fs::create_dir_all(&datastore).map_err(|e| format!("create datastore: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&datastore, std::fs::Permissions::from_mode(0o700));
+    }
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("tokio runtime: {e}"))?;
+    rt.block_on(async {
+        RepositoryLoader::new(&root_bytes, meta_url, targets_url)
+            .datastore(&datastore)
+            .limits(Limits::default())
+            .expiration_enforcement(ExpirationEnforcement::Safe)
+            .load()
+            .await
+            .map_err(|e| format!("TUF metadata verification failed: {e}"))
+    })
+}
+
+fn cmd_check(f: &HashMap<String, String>) -> Value {
+    let product = f.get("product").cloned().unwrap_or_else(|| "triangles_v5".into());
+    let channel = f.get("channel").cloned().unwrap_or_else(|| CHANNEL.into());
+    let platform = need(f, "platform").to_string();
+    let package = need(f, "package").to_string();
+    let installed = need(f, "installed").to_string();
+    let high_water = need(f, "high-water").to_string();
+    if channel != CHANNEL {
+        fail("unsupported channel");
+    }
+    let components = components_for(&product);
+    let installed_t = match version_tuple(components, &installed) {
+        Ok(v) => v,
+        Err(e) => fail(&format!("installed version: {e}")),
+    };
+    let hw_t = match version_tuple(components, &high_water) {
+        Ok(v) => v,
+        Err(e) => fail(&format!("high-water version: {e}")),
+    };
+    let repo = match load_repository(f) {
+        Ok(r) => r,
+        Err(e) => fail(&e),
+    };
+    let mut best: Option<(Vec<u64>, Value)> = None;
+    let mut seen: HashMap<Vec<u64>, (String, u64, String)> = HashMap::new();
+    for (name, target) in repo.all_targets() {
+        let Ok(custom) = parse_custom(&target.custom) else {
+            continue;
+        };
+        if custom.product != product
+            || custom.channel != channel
+            || custom.platform != platform
+            || custom.package != package
+        {
+            continue;
+        }
+        let Ok(candidate) = version_tuple(components, &custom.version) else {
+            continue;
+        };
+        if candidate <= installed_t || candidate < hw_t {
+            continue;
+        }
+        let digest = target_sha256(target);
+        if target.length == 0 || target.length > MAX_TARGET_BYTES {
+            continue;
+        }
+        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let name_s = name.raw().to_string();
+        if let Some(prev) = seen.get(&candidate) {
+            if prev.0 != name_s || prev.1 != target.length || prev.2 != digest {
+                fail("ambiguous authenticated targets for one version");
+            }
+        }
+        seen.insert(candidate.clone(), (name_s.clone(), target.length, digest.clone()));
+        let better = best.as_ref().map(|(v, _)| candidate > *v).unwrap_or(true);
+        if better {
+            best = Some((
+                candidate,
+                json!({
+                    "version": custom.version,
+                    "target_name": name_s,
+                    "length": target.length,
+                    "sha256": digest,
+                    "product": custom.product,
+                    "channel": custom.channel,
+                    "platform": custom.platform,
+                    "package": custom.package
+                }),
+            ));
+        }
+    }
+    match best {
+        Some((_, t)) => json!({"ok": true, "available": true, "target": t}),
+        None => json!({"ok": true, "available": false}),
+    }
+}
+
+fn cmd_download(f: &HashMap<String, String>) -> Value {
+    let product = need(f, "product");
+    let channel = need(f, "channel");
+    let platform = need(f, "platform");
+    let package = need(f, "package");
+    let version = need(f, "version");
+    let target_name = need(f, "target-name");
+    let length: u64 = need(f, "length").parse().unwrap_or_else(|_| fail("invalid --length"));
+    let sha256 = need(f, "sha256").to_ascii_lowercase();
+    if length == 0 || length > MAX_TARGET_BYTES {
+        fail("target length exceeds bound");
+    }
+    if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        fail("invalid digest");
+    }
+    if target_name.is_empty()
+        || target_name.contains('/')
+        || target_name.contains('\\')
+        || target_name.contains("..")
+    {
+        fail("unsafe target name");
+    }
+    let repo = match load_repository(f) {
+        Ok(r) => r,
+        Err(e) => fail(&e),
+    };
+    let name = match TargetName::new(target_name) {
+        Ok(n) => n,
+        Err(e) => fail(&format!("target name: {e}")),
+    };
+    let entry = match repo.targets().signed.find_target(&name, false) {
+        Ok(t) => t,
+        Err(_) => fail("authenticated target missing"),
+    };
+    let custom = match parse_custom(&entry.custom) {
+        Ok(c) => c,
+        Err(e) => fail(&e),
+    };
+    if custom.product != product
+        || custom.channel != channel
+        || custom.platform != platform
+        || custom.package != package
+        || custom.version != version
+        || entry.length != length
+        || target_sha256(entry) != sha256
+    {
+        fail("authenticated target metadata mismatch");
+    }
+    let staging = PathBuf::from(need(f, "staging"));
+    if let Err(e) = std::fs::create_dir_all(&staging) {
+        fail(&format!("create staging dir: {e}"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o700));
+    }
+    let final_path = staging.join(target_name);
+    let tmp_path = staging.join(format!(".{target_name}.part"));
+    let _ = std::fs::remove_file(&tmp_path);
+    let expected = match hex_decode(&sha256) {
+        Ok(v) => v,
+        Err(e) => fail(&e),
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap_or_else(|e| fail(&format!("tokio runtime: {e}")));
+    let result: Result<(), String> = rt.block_on(async {
+        use futures_util::StreamExt;
+        let stream = repo
+            .read_target(&name)
+            .await
+            .map_err(|e| format!("TUF target fetch failed: {e}"))?
+            .ok_or_else(|| "authenticated target not found".to_string())?;
+        tokio::pin!(stream);
+        let mut file = std::fs::File::create(&tmp_path).map_err(|e| format!("create partial: {e}"))?;
+        let mut hasher = Sha256::new();
+        let mut received: u64 = 0;
+        while let Some(chunk) = stream.next().await {
+            let bytes = chunk.map_err(|e| format!("TUF target verification failed: {e}"))?;
+            received += bytes.len() as u64;
+            if received > length {
+                return Err("target exceeded authenticated length".into());
+            }
+            hasher.update(&bytes);
+            file.write_all(&bytes).map_err(|e| format!("write partial: {e}"))?;
+            eprintln!("progress {received} {length}");
+        }
+        file.sync_all().map_err(|e| format!("sync partial: {e}"))?;
+        drop(file);
+        if received != length {
+            return Err("target length mismatch".into());
+        }
+        let actual = hasher.finalize();
+        if actual.as_slice() != expected.as_slice() {
+            return Err("target SHA256 mismatch".into());
+        }
+        Ok(())
+    });
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&tmp_path);
+        fail(&e);
+    }
+    if final_path.exists() {
+        let _ = std::fs::remove_file(&final_path);
+    }
+    if let Err(e) = std::fs::rename(&tmp_path, &final_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        fail(&format!("finalize staged target: {e}"));
+    }
+    json!({
+        "ok": true,
+        "path": final_path.to_string_lossy(),
+        "length": length,
+        "sha256": sha256,
+        "version": version
+    })
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        fail("usage: tri-update-verifier <check|download> [--flag value ...]");
+    }
+    let cmd = args[0].as_str();
+    let flags = parse_flags(&args[1..]);
+    let out = match cmd {
+        "check" => cmd_check(&flags),
+        "download" => cmd_download(&flags),
+        _ => fail(&format!("unknown command: {cmd}")),
+    };
+    println!("{}", serde_json::to_string(&out).unwrap());
+}

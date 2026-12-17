@@ -1,0 +1,455 @@
+// Offline tests for the classic Triangles authenticated updater.
+// Synthetic TUF fixtures + synthetic payloads only; no real wallets, keys or
+// network. The verifier helper binary path comes from TRI_UPDATE_VERIFIER.
+
+#include "updateclient.h"
+#include "updatepolicy.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QUrl>
+#include <QTemporaryDir>
+#include <QTextStream>
+
+#include <cstdio>
+#include <filesystem>
+
+using namespace update;
+
+static int g_failures = 0;
+static int g_checks = 0;
+
+#define CHECK(cond)                                                                                 \
+    do {                                                                                            \
+        ++g_checks;                                                                                 \
+        if (!(cond)) {                                                                              \
+            ++g_failures;                                                                           \
+            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                    \
+        }                                                                                           \
+    } while (0)
+
+#define CHECK_MSG(cond, msg)                                                                        \
+    do {                                                                                            \
+        ++g_checks;                                                                                 \
+        if (!(cond)) {                                                                              \
+            ++g_failures;                                                                           \
+            std::fprintf(stderr, "FAIL %s:%d: %s (%s)\n", __FILE__, __LINE__, #cond,                \
+                         qPrintable(QString(msg)));                                                 \
+        }                                                                                           \
+    } while (0)
+
+static QString fixturesDir()
+{
+    return QStringLiteral(TRI_FIXTURES_DIR);
+}
+
+static QString verifierPath()
+{
+    const QString env = qEnvironmentVariable("TRI_UPDATE_VERIFIER");
+    if (!env.isEmpty())
+        return env;
+    return QStringLiteral(TRI_DEFAULT_VERIFIER);
+}
+
+static QString fileUrl(const QString &dir)
+{
+    QString u = QUrl::fromLocalFile(QDir(dir).absolutePath()).toString();
+    if (!u.endsWith('/'))
+        u += '/';
+    return u;
+}
+
+static bool copyTree(const QString &from, const QString &to)
+{
+    std::error_code ec;
+    std::filesystem::copy(QFile::encodeName(from).toStdString(),
+                          QFile::encodeName(to).toStdString(),
+                          std::filesystem::copy_options::recursive |
+                              std::filesystem::copy_options::overwrite_existing,
+                          ec);
+    return !ec;
+}
+
+static QByteArray readAll(const QString &path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return QByteArray();
+    return f.readAll();
+}
+
+static void writeAll(const QString &path, const QByteArray &data)
+{
+    QFile f(path);
+    f.open(QIODevice::WriteOnly | QIODevice::Truncate);
+    f.write(data);
+    f.close();
+}
+
+static UpdateManager::Config fixtureConfig(const QString &profileDir, const QString &caseName)
+{
+    const QString repo = fixturesDir() + "/" + caseName;
+    UpdateManager::Config cfg;
+    cfg.profileDir = profileDir;
+    cfg.appDir = profileDir;
+    cfg.verifierPath = verifierPath();
+    cfg.trustRoot = repo + "/root.json";
+    cfg.metadataUrl = fileUrl(repo + "/metadata");
+    cfg.targetsUrl = fileUrl(repo + "/targets");
+    cfg.platform = QStringLiteral("linux-x64");
+    cfg.package = QStringLiteral("package");
+    cfg.installed = QStringLiteral("6.2.6.8");
+    return cfg;
+}
+
+static QJsonObject customObj(const QString &product = QStringLiteral("triangles_v5"),
+                             const QString &version = QStringLiteral("6.2.6.9"),
+                             const QString &channel = QStringLiteral("stable"),
+                             const QString &platform = QStringLiteral("linux-x64"),
+                             const QString &package = QStringLiteral("package"),
+                             const QJsonValue &schema = QJsonValue(1))
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("schema"), schema);
+    o.insert(QStringLiteral("product"), product);
+    o.insert(QStringLiteral("channel"), channel);
+    o.insert(QStringLiteral("version"), version);
+    o.insert(QStringLiteral("platform"), platform);
+    o.insert(QStringLiteral("package"), package);
+    return o;
+}
+
+static LocalPolicy localPolicy()
+{
+    LocalPolicy l;
+    l.product = QStringLiteral("triangles_v5");
+    l.channel = QStringLiteral("stable");
+    l.platform = QStringLiteral("linux-x64");
+    l.package = QStringLiteral("package");
+    l.installed = QStringLiteral("6.2.6.8");
+    l.highWater = QStringLiteral("6.2.6.8");
+    return l;
+}
+
+static const QByteArray PAYLOAD = QByteArrayLiteral("TRI synthetic release test fixture, not an executable");
+
+static void testPolicy()
+{
+    const QString sha = sha256Hex(PAYLOAD);
+    TargetCustom c;
+    QString err;
+    CHECK(parseCustom(customObj(), c, &err));
+    CHECK(checkTargetMetadata(localPolicy(), c, PAYLOAD.size(), sha, &err));
+    CHECK(checkPayloadIntegrity(PAYLOAD.size(), sha, PAYLOAD, &err));
+
+    // numeric order (4th component)
+    CHECK(parseCustom(customObj(QStringLiteral("triangles_v5"), QStringLiteral("6.2.6.10")), c, &err));
+    CHECK(checkTargetMetadata(localPolicy(), c, PAYLOAD.size(), sha, &err));
+
+    // wrong product/channel/platform/package
+    for (int i = 0; i < 4; ++i) {
+        QJsonObject o = customObj();
+        const char *key = i == 0 ? "product" : i == 1 ? "channel" : i == 2 ? "platform" : "package";
+        o.insert(QString::fromLatin1(key), QStringLiteral("wrong"));
+        CHECK(parseCustom(o, c, &err));
+        CHECK(!checkTargetMetadata(localPolicy(), c, PAYLOAD.size(), sha, &err));
+    }
+
+    // same / older installed, high-water after rollback
+    for (const QString &ver : {QStringLiteral("6.2.6.8"), QStringLiteral("6.2.6.7")}) {
+        CHECK(parseCustom(customObj(QStringLiteral("triangles_v5"), ver), c, &err));
+        CHECK(!checkTargetMetadata(localPolicy(), c, PAYLOAD.size(), sha, &err));
+    }
+    LocalPolicy hw = localPolicy();
+    hw.highWater = QStringLiteral("6.2.6.12");
+    CHECK(parseCustom(customObj(QStringLiteral("triangles_v5"), QStringLiteral("6.2.6.11")), c, &err));
+    CHECK(!checkTargetMetadata(hw, c, PAYLOAD.size(), sha, &err));
+
+    // malformed versions
+    for (const QString &ver : {QStringLiteral("v6.2.6.9"), QStringLiteral("6.02.6.9"),
+                               QStringLiteral("6.2.6.9-rc1"), QStringLiteral("6.2.6"),
+                               QStringLiteral("6.2.6.1000000000")}) {
+        CHECK(parseCustom(customObj(QStringLiteral("triangles_v5"), ver), c, &err));
+        CHECK(!checkTargetMetadata(localPolicy(), c, PAYLOAD.size(), sha, &err));
+    }
+    // wrong schema types
+    CHECK(!parseCustom(customObj(QStringLiteral("triangles_v5"), QStringLiteral("6.2.6.9"),
+                                 QStringLiteral("stable"), QStringLiteral("linux-x64"),
+                                 QStringLiteral("package"), QJsonValue(true)), c, &err));
+    CHECK(!parseCustom(customObj(QStringLiteral("triangles_v5"), QStringLiteral("6.2.6.9"),
+                                 QStringLiteral("stable"), QStringLiteral("linux-x64"),
+                                 QStringLiteral("package"), QJsonValue(2)), c, &err));
+    // missing/extra fields
+    QJsonObject missing = customObj();
+    missing.remove(QStringLiteral("version"));
+    CHECK(!parseCustom(missing, c, &err));
+    QJsonObject extra = customObj();
+    extra.insert(QStringLiteral("unexpected"), true);
+    CHECK(!parseCustom(extra, c, &err));
+    // payload integrity
+    CHECK(!checkPayloadIntegrity(PAYLOAD.size() + 1, sha, PAYLOAD, &err));
+    CHECK(!checkPayloadIntegrity(PAYLOAD.size(), QString(64, '0'), PAYLOAD, &err));
+    CHECK(!checkPayloadIntegrity(PAYLOAD.size(), QStringLiteral("not-hex"), PAYLOAD, &err));
+    QByteArray tampered = PAYLOAD;
+    tampered[0] = 'X';
+    CHECK(!checkPayloadIntegrity(PAYLOAD.size(), sha, tampered, &err));
+}
+
+static void testTufScenarios()
+{
+    // valid + durable high-water + download
+    {
+        QTemporaryDir tmp;
+        CHECK(tmp.isValid());
+        UpdateManager mgr(fixtureConfig(tmp.path(), QStringLiteral("valid")));
+        CHECK(mgr.loadState());
+        Release rel;
+        bool available = false;
+        QString err;
+        CHECK_MSG(mgr.checkForUpdates(&rel, &available, &err), err);
+        CHECK(available);
+        CHECK(rel.versionString == QStringLiteral("6.2.6.9"));
+        CHECK(rel.length > 0);
+        CHECK(mgr.highWater() == QStringLiteral("6.2.6.9"));
+        // persisted state readable by a fresh manager
+        UpdateManager mgr2(fixtureConfig(tmp.path(), QStringLiteral("valid")));
+        CHECK(mgr2.loadState());
+        CHECK(mgr2.highWater() == QStringLiteral("6.2.6.9"));
+
+        QString staged;
+        quint64 lastProgress = 0;
+        CHECK_MSG(mgr.downloadUpdate(rel, &staged, &err,
+                                     [&](quint64 r, quint64) { lastProgress = r; }),
+                  err);
+        CHECK(QFileInfo::exists(staged));
+        CHECK(readAll(staged).size() == (int)rel.length);
+        CHECK(sha256Hex(readAll(staged)) == rel.sha256);
+        CHECK(lastProgress == rel.length);
+    }
+    // expired metadata
+    {
+        QTemporaryDir tmp;
+        UpdateManager mgr(fixtureConfig(tmp.path(), QStringLiteral("expired")));
+        Release rel;
+        bool available = false;
+        QString err;
+        CHECK(!mgr.checkForUpdates(&rel, &available, &err));
+        CHECK_MSG(err.contains(QStringLiteral("TUF metadata verification failed")), err);
+    }
+    // bad root rotation (missing old signature)
+    {
+        QTemporaryDir tmp;
+        UpdateManager mgr(fixtureConfig(tmp.path(), QStringLiteral("bad-rotation")));
+        Release rel;
+        bool available = false;
+        QString err;
+        CHECK(!mgr.checkForUpdates(&rel, &available, &err));
+    }
+    // root threshold not met
+    {
+        QTemporaryDir tmp;
+        UpdateManager mgr(fixtureConfig(tmp.path(), QStringLiteral("bad-threshold")));
+        Release rel;
+        bool available = false;
+        QString err;
+        CHECK(!mgr.checkForUpdates(&rel, &available, &err));
+    }
+    // valid root rotation accepted
+    {
+        QTemporaryDir tmp;
+        UpdateManager mgr(fixtureConfig(tmp.path(), QStringLiteral("rotated")));
+        Release rel;
+        bool available = false;
+        QString err;
+        CHECK_MSG(mgr.checkForUpdates(&rel, &available, &err), err);
+        CHECK(available);
+        CHECK(rel.versionString == QStringLiteral("6.2.6.9"));
+    }
+    // metadata rollback using the durable datastore
+    {
+        QTemporaryDir tmp;
+        UpdateManager mgr(fixtureConfig(tmp.path(), QStringLiteral("valid")));
+        Release rel;
+        bool available = false;
+        QString err;
+        CHECK(mgr.checkForUpdates(&rel, &available, &err));
+        UpdateManager old(fixtureConfig(tmp.path(), QStringLiteral("rollback-old")));
+        CHECK(!old.checkForUpdates(&rel, &available, &err));
+        CHECK_MSG(err.contains(QStringLiteral("TUF metadata verification failed")), err);
+    }
+    // tampered metadata signature
+    {
+        QTemporaryDir tmp;
+        CHECK(tmp.isValid());
+        const QString copy = tmp.path() + "/repo";
+        CHECK(copyTree(fixturesDir() + "/valid", copy));
+        const QString ts = copy + "/metadata/timestamp.json";
+        QJsonObject o = QJsonDocument::fromJson(readAll(ts)).object();
+        QJsonArray sigs = o.value(QStringLiteral("signatures")).toArray();
+        QJsonObject s0 = sigs.at(0).toObject();
+        QString sig = s0.value(QStringLiteral("sig")).toString();
+        if (!sig.isEmpty())
+            sig[0] = sig[0] == 'a' ? 'b' : 'a';
+        s0.insert(QStringLiteral("sig"), sig);
+        sigs.replace(0, s0);
+        o.insert(QStringLiteral("signatures"), sigs);
+        writeAll(ts, QJsonDocument(o).toJson());
+        UpdateManager::Config cfg = fixtureConfig(tmp.path(), QStringLiteral("valid"));
+        cfg.trustRoot = copy + "/root.json";
+        cfg.metadataUrl = fileUrl(copy + "/metadata");
+        cfg.targetsUrl = fileUrl(copy + "/targets");
+        UpdateManager mgr(cfg);
+        Release rel;
+        bool available = false;
+        QString err;
+        CHECK(!mgr.checkForUpdates(&rel, &available, &err));
+    }
+    // tampered payload: rejected, no partial retained
+    {
+        QTemporaryDir tmp;
+        CHECK(tmp.isValid());
+        const QString copy = tmp.path() + "/repo";
+        CHECK(copyTree(fixturesDir() + "/valid", copy));
+        const QString target = copy + "/targets/triangles_v5-6.2.6.9-linux-x64-package.bin";
+        QByteArray bytes = readAll(target);
+        bytes[0] = bytes[0] ^ 0xff;
+        writeAll(target, bytes);
+        UpdateManager::Config cfg = fixtureConfig(tmp.path(), QStringLiteral("valid"));
+        cfg.trustRoot = copy + "/root.json";
+        cfg.metadataUrl = fileUrl(copy + "/metadata");
+        cfg.targetsUrl = fileUrl(copy + "/targets");
+        UpdateManager mgr(cfg);
+        Release rel;
+        bool available = false;
+        QString err;
+        CHECK_MSG(mgr.checkForUpdates(&rel, &available, &err), err);
+        QString staged;
+        CHECK(!mgr.downloadUpdate(rel, &staged, &err));
+        const QStringList leftovers = QDir(mgr.stagingDir()).entryList(QDir::Files | QDir::Hidden);
+        CHECK(leftovers.isEmpty());
+    }
+}
+
+static void testStateAndGuards()
+{
+    // no trust root -> managed updates unavailable
+    {
+        QTemporaryDir tmp;
+        UpdateManager::Config cfg = fixtureConfig(tmp.path(), QStringLiteral("valid"));
+        cfg.trustRoot = tmp.path() + "/missing-root.json";
+        UpdateManager mgr(cfg);
+        Release rel;
+        bool available = false;
+        QString err;
+        CHECK(!mgr.checkForUpdates(&rel, &available, &err));
+        CHECK_MSG(err.contains(QStringLiteral("managed updates unavailable")), err);
+    }
+    // corrupt state fails closed
+    {
+        QTemporaryDir tmp;
+        QDir().mkpath(tmp.path() + "/updates");
+        writeAll(tmp.path() + "/updates/state.json", "not json");
+        UpdateManager mgr(fixtureConfig(tmp.path(), QStringLiteral("valid")));
+        QString err;
+        CHECK(!mgr.loadState(&err));
+        CHECK(mgr.stateCorrupt());
+        Release rel;
+        bool available = false;
+        CHECK(!mgr.checkForUpdates(&rel, &available, &err));
+    }
+    // high-water save failure blocks staging
+    {
+        QTemporaryDir tmp;
+        // make `updates` a regular file so creating updates/state.json fails
+        writeAll(tmp.path() + "/updates", "blocker");
+        UpdateManager mgr(fixtureConfig(tmp.path(), QStringLiteral("valid")));
+        Release rel;
+        bool available = false;
+        QString err;
+        CHECK(!mgr.checkForUpdates(&rel, &available, &err));
+        CHECK(!available);
+    }
+    // background download preference persists; restart-install stays disabled
+    {
+        QTemporaryDir tmp;
+        {
+            UpdateManager mgr(fixtureConfig(tmp.path(), QStringLiteral("valid")));
+            QString err;
+            CHECK(mgr.loadState(&err));
+            CHECK(!mgr.backgroundDownload());
+            CHECK(mgr.setBackgroundDownload(true, &err));
+            CHECK(!mgr.setInstallOnRestart(true, &err));
+            CHECK_MSG(err.contains(QStringLiteral("disabled")), err);
+        }
+        UpdateManager mgr2(fixtureConfig(tmp.path(), QStringLiteral("valid")));
+        CHECK(mgr2.loadState());
+        CHECK(mgr2.backgroundDownload());
+    }
+    // install preserves wallet/chain data, keeps a verified backup, rollback
+    // restores and does NOT reset the high-water mark
+    {
+        QTemporaryDir tmp;
+        const QString app = tmp.path() + "/app";
+        QDir().mkpath(app + "/chainstate");
+        const QString exe = app + "/triangles-qt";
+        writeAll(exe, "old-binary");
+        writeAll(app + "/wallet.dat", "seed-keys-do-not-touch");
+        writeAll(app + "/chainstate/0000000000.ldb", "blocks");
+        writeAll(app + "/settings.json", "{\"keep\":true}");
+
+        UpdateManager mgr(fixtureConfig(tmp.path(), QStringLiteral("valid")));
+        Release rel;
+        bool available = false;
+        QString err;
+        CHECK(mgr.checkForUpdates(&rel, &available, &err));
+        QString staged;
+        CHECK(mgr.downloadUpdate(rel, &staged, &err));
+
+        // safety guards
+        CHECK(!mgr.installUpdate(staged, exe, true, false, false, false, &err));
+        CHECK(!mgr.installUpdate(staged, exe, false, true, false, false, &err));
+        CHECK(!mgr.installUpdate(staged, exe, false, false, true, false, &err));
+        CHECK(!mgr.installUpdate(staged, exe, false, false, false, true, &err));
+        CHECK(readAll(exe) == "old-binary");
+
+        CHECK_MSG(mgr.installUpdate(staged, exe, false, false, false, false, &err), err);
+        CHECK(readAll(exe) != "old-binary");
+        CHECK(sha256Hex(readAll(exe)) == rel.sha256);
+        CHECK(readAll(UpdateManager::backupPath(exe)) == "old-binary");
+        CHECK(QFileInfo::exists(UpdateManager::backupDigestPath(UpdateManager::backupPath(exe))));
+        CHECK(readAll(app + "/wallet.dat") == "seed-keys-do-not-touch");
+        CHECK(readAll(app + "/chainstate/0000000000.ldb") == "blocks");
+        CHECK(readAll(app + "/settings.json") == "{\"keep\":true}");
+
+        CHECK_MSG(mgr.rollback(exe, &err), err);
+        CHECK(readAll(exe) == "old-binary");
+        CHECK(readAll(app + "/wallet.dat") == "seed-keys-do-not-touch");
+        CHECK(readAll(app + "/chainstate/0000000000.ldb") == "blocks");
+
+        UpdateManager mgr2(fixtureConfig(tmp.path(), QStringLiteral("valid")));
+        CHECK(mgr2.loadState());
+        CHECK(mgr2.highWater() == QStringLiteral("6.2.6.9"));
+    }
+}
+
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    if (!QFileInfo::exists(verifierPath())) {
+        std::fprintf(stderr, "verifier helper not found: %s\n", qPrintable(verifierPath()));
+        return 2;
+    }
+    testPolicy();
+    std::printf("section policy: %d checks, %d failures\n", g_checks, g_failures);
+    testTufScenarios();
+    std::printf("section tuf scenarios: %d checks, %d failures\n", g_checks, g_failures);
+    testStateAndGuards();
+    std::printf("section state/guards/install: %d checks, %d failures\n", g_checks, g_failures);
+    std::printf("tri_update_tests: %d checks, %d failures\n", g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}
