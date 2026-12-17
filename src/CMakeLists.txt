@@ -660,6 +660,12 @@ if(BUILD_TESTS)
     # global fixture). Excluding them keeps each standalone module isolated.
     list(FILTER TEST_SOURCES EXCLUDE REGEX "chaindb_runtime_tests\\.cpp$")
     list(FILTER TEST_SOURCES EXCLUDE REGEX "snapshotnet_tests\\.cpp$")
+    # ENS parser has a standalone main and must not join the Boost suite.
+    list(FILTER TEST_SOURCES EXCLUDE REGEX "ens_record_tests_main[.]cpp$")
+    add_executable(test_ens_record
+        "${CMAKE_CURRENT_SOURCE_DIR}/test/ens_record_tests_main.cpp")
+    target_include_directories(test_ens_record PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME ens_record_tests COMMAND test_ens_record)
 
     add_executable(test_triangles
         ${TEST_SOURCES}
