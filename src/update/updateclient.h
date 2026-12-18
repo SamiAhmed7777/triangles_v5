@@ -55,6 +55,24 @@ public:
     static QString backupPath(const QString &exePath);
     static QString backupDigestPath(const QString &backupPath);
 
+    /// True only in debug builds. Debug/test builds may point the updater at
+    /// non-https (file:) fixture repositories and override the verifier path
+    /// via TRIANGLES_UPDATE_VERIFIER; release builds are https-only and use
+    /// only the installed helper.
+    static constexpr bool allowInsecureUpdateConfig()
+    {
+#if defined(QT_DEBUG)
+        return true;
+#else
+        return false;
+#endif
+    }
+
+    /// True when metadata/targets URLs satisfy the build's transport policy:
+    /// https always; file: only when allowInsecure (i.e. debug/test builds).
+    static bool repositorySchemeAllowed(const QString &metadataUrl, const QString &targetsUrl,
+                                        bool allowInsecure, QString *err = nullptr);
+
     QString statePath() const;
     QString stagingDir() const;
     QString highWater() const { return m_highWater; }

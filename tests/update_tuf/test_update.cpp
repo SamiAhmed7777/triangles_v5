@@ -335,6 +335,43 @@ static void testTufScenarios()
     }
 }
 
+static void testSchemeGating()
+{
+    QString err;
+
+    // This suite is compiled with QT_DEBUG (see CMakeLists.txt) so the
+    // file:// fixtures remain usable.
+    CHECK(UpdateManager::allowInsecureUpdateConfig());
+
+    // Release rule (allowInsecure=false): https only.
+    CHECK(UpdateManager::repositorySchemeAllowed(
+        QStringLiteral("https://updates.cryptographic-triangles.org/triangles_v5/metadata/"),
+        QStringLiteral("https://updates.cryptographic-triangles.org/triangles_v5/targets/"),
+        false, &err));
+    CHECK(!UpdateManager::repositorySchemeAllowed(
+        QStringLiteral("file:///tmp/fixture-metadata/"),
+        QStringLiteral("file:///tmp/fixture-targets/"), false, &err));
+    CHECK_MSG(err.contains(QStringLiteral("refusing non-https update repository")), err);
+    CHECK(!UpdateManager::repositorySchemeAllowed(
+        QStringLiteral("http://updates.cryptographic-triangles.org/metadata/"),
+        QStringLiteral("https://updates.cryptographic-triangles.org/targets/"), false, &err));
+    CHECK(!UpdateManager::repositorySchemeAllowed(
+        QStringLiteral("https://updates.cryptographic-triangles.org/metadata/"),
+        QStringLiteral(""), false, &err));
+
+    // Debug/test allowance: file:// fixtures accepted.
+    CHECK(UpdateManager::repositorySchemeAllowed(
+        QStringLiteral("file:///tmp/fixture-metadata/"),
+        QStringLiteral("file:///tmp/fixture-targets/"), true, &err));
+    // Even debug builds refuse http/other schemes.
+    CHECK(!UpdateManager::repositorySchemeAllowed(
+        QStringLiteral("http://updates.cryptographic-triangles.org/metadata/"),
+        QStringLiteral("https://updates.cryptographic-triangles.org/targets/"), true, &err));
+    CHECK(!UpdateManager::repositorySchemeAllowed(
+        QStringLiteral("ftp://example.invalid/metadata/"),
+        QStringLiteral("file:///tmp/fixture-targets/"), true, &err));
+}
+
 static void testStateAndGuards()
 {
     // no trust root -> managed updates unavailable
@@ -453,6 +490,8 @@ int main(int argc, char **argv)
     }
     testPolicy();
     std::printf("section policy: %d checks, %d failures\n", g_checks, g_failures);
+    testSchemeGating();
+    std::printf("section scheme gating: %d checks, %d failures\n", g_checks, g_failures);
     testTufScenarios();
     std::printf("section tuf scenarios: %d checks, %d failures\n", g_checks, g_failures);
     testStateAndGuards();

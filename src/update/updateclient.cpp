@@ -9,6 +9,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonValue>
+#include <QUrl>
 
 #include <cstdio>
 #include <filesystem>
@@ -155,14 +156,37 @@ QString UpdateManager::verifierPath() const
 {
     if (!m_cfg.verifierPath.isEmpty())
         return m_cfg.verifierPath;
+#if defined(QT_DEBUG)
+    // Test/ops override; honoured only in debug builds so a release binary
+    // can never be redirected to an arbitrary helper.
     const QString env = qEnvironmentVariable("TRIANGLES_UPDATE_VERIFIER");
     if (!env.isEmpty())
         return env;
+#endif
 #if defined(Q_OS_WIN)
     return QDir(m_cfg.appDir).filePath(QStringLiteral("tri-update-verifier.exe"));
 #else
     return QDir(m_cfg.appDir).filePath(QStringLiteral("tri-update-verifier"));
 #endif
+}
+
+bool UpdateManager::repositorySchemeAllowed(const QString &metadataUrl, const QString &targetsUrl,
+                                            bool allowInsecure, QString *err)
+{
+    const QString metaScheme = QUrl(metadataUrl).scheme().toLower();
+    const QString targetsScheme = QUrl(targetsUrl).scheme().toLower();
+    auto ok = [allowInsecure](const QString &scheme) {
+        // https is the production transport; file:// is permitted in
+        // debug/test builds only for local synthetic fixtures. All other
+        // schemes (http, ftp, ...) are refused in every build mode.
+        return scheme == QStringLiteral("https") ||
+               (allowInsecure && scheme == QStringLiteral("file"));
+    };
+    if (!ok(metaScheme) || !ok(targetsScheme)) {
+        if (err) *err = QStringLiteral("refusing non-https update repository");
+        return false;
+    }
+    return true;
 }
 
 QString UpdateManager::effectiveHighWater() const
@@ -381,6 +405,8 @@ bool UpdateManager::checkForUpdates(Release *out, bool *available, QString *err)
         if (err) *err = QStringLiteral("managed updates unavailable: no update repository configured");
         return false;
     }
+    if (!repositorySchemeAllowed(m_cfg.metadataUrl, m_cfg.targetsUrl, allowInsecureUpdateConfig(), err))
+        return false;
     QStringList args = {QStringLiteral("check")};
     args << baseArgs();
     args << QStringLiteral("--product") << QStringLiteral("triangles_v5")
@@ -512,6 +538,8 @@ bool UpdateManager::verifyStagedFile(const QString &path, const Release &rel, QS
 bool UpdateManager::downloadUpdate(const Release &rel, QString *stagedPath, QString *err,
                                    const std::function<void(quint64, quint64)> &progress)
 {
+    if (!repositorySchemeAllowed(m_cfg.metadataUrl, m_cfg.targetsUrl, allowInsecureUpdateConfig(), err))
+        return false;
     if (!requireReadyForStaging(rel, err))
         return false;
     if (!QDir().mkpath(m_stagingDir)) {
@@ -560,6 +588,10 @@ void UpdateManager::startDownload(const Release &rel)
         return;
     }
     QString err;
+    if (!repositorySchemeAllowed(m_cfg.metadataUrl, m_cfg.targetsUrl, allowInsecureUpdateConfig(), &err)) {
+        emit downloadFinished(false, err);
+        return;
+    }
     if (!requireReadyForStaging(rel, &err)) {
         emit downloadFinished(false, err);
         return;

@@ -150,7 +150,10 @@ fn load_repository(f: &HashMap<String, String>) -> Result<tough::Repository, Str
     let meta_url = Url::parse(need(f, "metadata-url")).map_err(|e| format!("metadata url: {e}"))?;
     let targets_url = Url::parse(need(f, "targets-url")).map_err(|e| format!("targets url: {e}"))?;
     for u in [&meta_url, &targets_url] {
-        if u.scheme() != "https" && u.scheme() != "file" {
+        // file: repositories exist only for offline fixture tests; release
+        // builds (no debug assertions) accept https only.
+        let allowed = u.scheme() == "https" || (cfg!(debug_assertions) && u.scheme() == "file");
+        if !allowed {
             return Err(format!("refusing non-https update repository: {}", u.scheme()));
         }
     }

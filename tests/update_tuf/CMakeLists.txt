@@ -14,6 +14,11 @@ add_executable(tri_update_tests
 )
 target_include_directories(tri_update_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update)
 target_link_libraries(tri_update_tests PRIVATE Qt5::Core)
+# The suite serves synthetic TUF fixtures over file://, which only debug builds
+# accept (release builds refuse non-https update repositories and ignore the
+# TRIANGLES_UPDATE_VERIFIER env override). Compile the tests as a debug build
+# and pair them with a debug (cargo build, not --release) verifier binary.
+target_compile_definitions(tri_update_tests PRIVATE QT_DEBUG)
 set(TRI_UPDATE_VERIFIER "" CACHE FILEPATH "path to the tri-update-verifier helper")
 if(TRI_UPDATE_VERIFIER)
     target_compile_definitions(tri_update_tests PRIVATE
