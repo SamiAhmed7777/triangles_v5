@@ -497,6 +497,16 @@ static void testStateAndGuards()
         QString staged;
         CHECK(mgr.downloadUpdate(rel, &staged, &err));
 
+        // tampering the staged payload after download verification must be
+        // refused at install time; restoring the verified bytes succeeds.
+        const QByteArray goodStaged = readAll(staged);
+        QByteArray badStaged = goodStaged;
+        badStaged[0] = badStaged[0] ^ 0xff;
+        writeAll(staged, badStaged);
+        CHECK(!mgr.installUpdate(staged, exe, false, false, false, false, &err));
+        CHECK(readAll(exe) == "old-binary");
+        writeAll(staged, goodStaged);
+
         // safety guards
         CHECK(!mgr.installUpdate(staged, exe, true, false, false, false, &err));
         CHECK(!mgr.installUpdate(staged, exe, false, true, false, false, &err));

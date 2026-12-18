@@ -13,6 +13,9 @@
 
 #include <cstdio>
 #include <filesystem>
+#if !defined(Q_OS_WIN)
+#include <fcntl.h>
+#endif
 
 #if defined(Q_OS_WIN)
 #include <windows.h>
@@ -284,6 +287,24 @@ bool UpdateManager::writeStateDurable(const QJsonObject &obj, QString *err)
         if (err) *err = QStringLiteral("replace update state failed");
         return false;
     }
+#if !defined(Q_OS_WIN)
+    // fsync the parent directory so the rename itself is durable; a failure
+    // here must block staging (same contract as the file sync above).
+    {
+        const QByteArray dirPath = QFile::encodeName(dir.absolutePath());
+        const int fd = ::open(dirPath.constData(), O_RDONLY);
+        if (fd < 0) {
+            if (err) *err = QStringLiteral("open update state dir for sync failed");
+            return false;
+        }
+        const bool synced = ::fsync(fd) == 0;
+        ::close(fd);
+        if (!synced) {
+            if (err) *err = QStringLiteral("sync update state dir failed");
+            return false;
+        }
+    }
+#endif
     return true;
 }
 
