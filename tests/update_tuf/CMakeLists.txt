@@ -14,11 +14,10 @@ add_executable(tri_update_tests
 )
 target_include_directories(tri_update_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update)
 target_link_libraries(tri_update_tests PRIVATE Qt5::Core)
-# The suite serves synthetic TUF fixtures over file://, which only debug builds
-# accept (release builds refuse non-https update repositories and ignore the
-# TRIANGLES_UPDATE_VERIFIER env override). Compile the tests as a debug build
-# and pair them with a debug (cargo build, not --release) verifier binary.
-target_compile_definitions(tri_update_tests PRIVATE QT_DEBUG)
+# Only the test target opts into file:// fixtures and the helper env override.
+# Production builds leave TRIANGLES_UPDATE_INSECURE_TESTING undefined. Pair the
+# suite with a verifier built using --features insecure-testing.
+target_compile_definitions(tri_update_tests PRIVATE TRIANGLES_UPDATE_INSECURE_TESTING)
 set(TRI_UPDATE_VERIFIER "" CACHE FILEPATH "path to the tri-update-verifier helper")
 if(TRI_UPDATE_VERIFIER)
     target_compile_definitions(tri_update_tests PRIVATE
@@ -31,5 +30,20 @@ target_compile_definitions(tri_update_tests PRIVATE
     TRI_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/triangles_v5"
 )
 
+# Negative control for the production transport policy. This target shares
+# sources but deliberately lacks TRIANGLES_UPDATE_INSECURE_TESTING.
+add_executable(tri_update_release_gating_tests
+    test_release_gating.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update/updatepolicy.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update/updateclient.cpp
+)
+target_include_directories(tri_update_release_gating_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update)
+target_link_libraries(tri_update_release_gating_tests PRIVATE Qt5::Core)
+# Deliberately simulate a toolchain that defines QT_DEBUG without defining the
+# explicit insecure-testing opt-in; the policy must remain production-strict.
+target_compile_definitions(tri_update_release_gating_tests PRIVATE QT_DEBUG)
+
 enable_testing()
 add_test(NAME tri_update_tests COMMAND tri_update_tests)
+add_test(NAME tri_update_release_gating_tests COMMAND tri_update_release_gating_tests)

@@ -1161,9 +1161,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential cmake ninja-build qtbase5-dev
       - name: Build TUF verifier helper (maintained tough client)
-        # Debug build (no --release): the test suite serves file:// fixture
-        # repositories, which release verifier binaries refuse by design.
-        run: cargo build --manifest-path contrib/tri-update-verifier/Cargo.toml
+        # Test-only insecure-testing feature: the suite serves file://
+        # fixtures, which production verifier builds refuse by design.
+        run: cargo build --features insecure-testing --manifest-path contrib/tri-update-verifier/Cargo.toml
       - name: Build updater tests
         run: |
           cmake -S tests/update_tuf -B build-upd -G Ninja \
@@ -1181,9 +1181,9 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Build TUF verifier helper (maintained tough client)
-        # Debug build (no --release): the test suite serves file:// fixture
-        # repositories, which release verifier binaries refuse by design.
-        run: cargo build --manifest-path contrib/tri-update-verifier/Cargo.toml
+        # Test-only insecure-testing feature: the suite serves file://
+        # fixtures, which production verifier builds refuse by design.
+        run: cargo build --features insecure-testing --manifest-path contrib/tri-update-verifier/Cargo.toml
       - uses: msys2/setup-msys2@66cd2cce69caa17b53920067426061ca1de3a884 # v2
         with:
           msystem: UCRT64
@@ -1210,9 +1210,9 @@ jobs:
       - name: Install build deps
         run: brew install cmake ninja qt@5
       - name: Build TUF verifier helper (maintained tough client)
-        # Debug build (no --release): the test suite serves file:// fixture
-        # repositories, which release verifier binaries refuse by design.
-        run: cargo build --manifest-path contrib/tri-update-verifier/Cargo.toml
+        # Test-only insecure-testing feature: the suite serves file://
+        # fixtures, which production verifier builds refuse by design.
+        run: cargo build --features insecure-testing --manifest-path contrib/tri-update-verifier/Cargo.toml
       - name: Build updater tests
         run: |
           cmake -S tests/update_tuf -B build-upd -G Ninja \

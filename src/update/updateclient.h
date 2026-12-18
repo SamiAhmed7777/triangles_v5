@@ -55,13 +55,26 @@ public:
     static QString backupPath(const QString &exePath);
     static QString backupDigestPath(const QString &backupPath);
 
-    /// True only in debug builds. Debug/test builds may point the updater at
-    /// non-https (file:) fixture repositories and override the verifier path
-    /// via TRIANGLES_UPDATE_VERIFIER; release builds are https-only and use
-    /// only the installed helper.
+    /// Live wallet state, queried through the provider at the moment an
+    /// install/rollback decision is made. Callers must wire this to the core;
+    /// a missing provider fails closed rather than silently disabling guards.
+    struct SafetyState {
+        bool broadcastBusy = false;
+        bool stakingTransition = false;
+        bool walletWriting = false;
+        bool dbShuttingDown = false;
+    };
+    using SafetyStateProvider = std::function<SafetyState()>;
+
+    /// True only when the build explicitly opted into test overrides
+    /// (CMake test target defines TRIANGLES_UPDATE_INSECURE_TESTING).
+    /// Explicitly opted-in test builds may point the updater at non-https
+    /// (file:) fixture repositories and override the verifier path via
+    /// TRIANGLES_UPDATE_VERIFIER; other builds are https-only and use only
+    /// the installed helper, independent of QT_DEBUG/QT_NO_DEBUG quirks.
     static constexpr bool allowInsecureUpdateConfig()
     {
-#if defined(QT_DEBUG)
+#if defined(TRIANGLES_UPDATE_INSECURE_TESTING)
         return true;
 #else
         return false;
@@ -69,7 +82,7 @@ public:
     }
 
     /// True when metadata/targets URLs satisfy the build's transport policy:
-    /// https always; file: only when allowInsecure (i.e. debug/test builds).
+    /// https always; file: only when allowInsecure (explicit insecure-testing opt-in).
     static bool repositorySchemeAllowed(const QString &metadataUrl, const QString &targetsUrl,
                                         bool allowInsecure, QString *err = nullptr);
 
@@ -82,6 +95,8 @@ public:
 
     bool loadState(QString *err = nullptr);
     bool saveState(QString *err = nullptr);
+    QString skippedVersion() const { return m_skipped; }
+    bool setSkippedVersion(const QString &version, QString *err = nullptr);
     bool setBackgroundDownload(bool enabled, QString *err = nullptr);
     bool setInstallOnRestart(bool enabled, QString *err = nullptr);
 
@@ -97,12 +112,11 @@ public:
     void startDownload(const Release &rel);
     Release lastRelease() const { return m_release; }
 
-    bool canInstall(bool broadcastBusy, bool stakingTransition, bool walletWriting,
-                    bool dbShuttingDown, QString *err = nullptr) const;
+    bool canInstall(const SafetyStateProvider &state, QString *err = nullptr) const;
     bool installUpdate(const QString &stagedPath, const QString &exePath,
-                       bool broadcastBusy, bool stakingTransition, bool walletWriting,
-                       bool dbShuttingDown, QString *err = nullptr);
-    bool rollback(const QString &exePath, QString *err = nullptr);
+                       const SafetyStateProvider &state, QString *err = nullptr);
+    bool rollback(const QString &exePath, const SafetyStateProvider &state,
+                  QString *err = nullptr);
 
 signals:
     void downloadProgress(quint64 received, quint64 total);

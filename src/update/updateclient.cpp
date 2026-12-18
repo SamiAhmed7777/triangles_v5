@@ -157,11 +157,17 @@ QString UpdateManager::backupDigestPath(const QString &backupPath)
 
 QString UpdateManager::verifierPath() const
 {
+    // LOCAL TRUST BOUNDARY: production packaging must make appDir writable
+    // only by the administrator/package manager. The native helper is not
+    // independently authenticated; anyone able to modify appDir can already
+    // replace the wallet itself. TUF protects the network update path, not a
+    // previously compromised local installation. A future signed-package
+    // format may additionally pin the helper SHA256 in the wallet package.
     if (!m_cfg.verifierPath.isEmpty())
         return m_cfg.verifierPath;
-#if defined(QT_DEBUG)
-    // Test/ops override; honoured only in debug builds so a release binary
-    // can never be redirected to an arbitrary helper.
+#if defined(TRIANGLES_UPDATE_INSECURE_TESTING)
+    // Test/ops override; honoured only when the test target explicitly opts
+    // in, so a release binary cannot be redirected to an arbitrary helper.
     const QString env = qEnvironmentVariable("TRIANGLES_UPDATE_VERIFIER");
     if (!env.isEmpty())
         return env;
@@ -179,8 +185,8 @@ bool UpdateManager::repositorySchemeAllowed(const QString &metadataUrl, const QS
     const QString metaScheme = QUrl(metadataUrl).scheme().toLower();
     const QString targetsScheme = QUrl(targetsUrl).scheme().toLower();
     auto ok = [allowInsecure](const QString &scheme) {
-        // https is the production transport; file:// is permitted in
-        // debug/test builds only for local synthetic fixtures. All other
+        // https is the production transport; file:// is permitted only
+        // for explicitly opted-in local synthetic fixtures. All other
         // schemes (http, ftp, ...) are refused in every build mode.
         return scheme == QStringLiteral("https") ||
                (allowInsecure && scheme == QStringLiteral("file"));
@@ -238,14 +244,29 @@ bool UpdateManager::loadState(QString *err)
     const QString hw = versionValue.toString();
     if (!hw.isEmpty()) {
         Version v;
-        if (!parseVersion(4, hw, v)) {
+        if (!parseVersion(componentsForProduct(QStringLiteral("triangles_v5")), hw, v)) {
             m_corrupt = true;
             if (err) *err = QStringLiteral("update state has a malformed high-water mark");
             return false;
         }
         m_highWater = hw;
     }
-    m_skipped = o.value(QStringLiteral("skipped_version")).toString();
+    const QJsonValue skippedValue = o.value(QStringLiteral("skipped_version"));
+    if (!skippedValue.isUndefined() && !skippedValue.isString()) {
+        m_corrupt = true;
+        if (err) *err = QStringLiteral("update state has an invalid skipped version");
+        return false;
+    }
+    const QString skipped = skippedValue.toString();
+    if (!skipped.isEmpty()) {
+        Version v;
+        if (!parseVersion(componentsForProduct(QStringLiteral("triangles_v5")), skipped, v)) {
+            m_corrupt = true;
+            if (err) *err = QStringLiteral("update state has a malformed skipped version");
+            return false;
+        }
+    }
+    m_skipped = skipped;
     m_lastCheck = (quint64)o.value(QStringLiteral("last_check_epoch")).toDouble();
     m_background = o.value(QStringLiteral("background_download")).toBool(false);
     // install_on_restart is always forced off until independently reviewed.
@@ -322,6 +343,25 @@ bool UpdateManager::saveState(QString *err)
     o.insert(QStringLiteral("background_download"), m_background);
     o.insert(QStringLiteral("install_on_restart"), false);
     return writeStateDurable(o, err);
+}
+
+bool UpdateManager::setSkippedVersion(const QString &version, QString *err)
+{
+    if (m_corrupt) {
+        if (err) *err = QStringLiteral("update state is unreadable");
+        return false;
+    }
+    if (!version.isEmpty()) {
+        Version parsed;
+        if (!parseVersion(componentsForProduct(QStringLiteral("triangles_v5")), version, parsed, err))
+            return false;
+    }
+    const QString previous = m_skipped;
+    m_skipped = version;
+    if (saveState(err))
+        return true;
+    m_skipped = previous;
+    return false;
 }
 
 bool UpdateManager::setBackgroundDownload(bool enabled, QString *err)
@@ -481,7 +521,7 @@ bool UpdateManager::checkForUpdates(Release *out, bool *available, QString *err)
         return false;
 
     Release rel;
-    parseVersion(4, custom.version, rel.version);
+    parseVersion(componentsForProduct(QStringLiteral("triangles_v5")), custom.version, rel.version);
     rel.versionString = custom.version;
     rel.targetName = t.value(QStringLiteral("target_name")).toString();
     rel.sha256 = sha;
@@ -496,10 +536,19 @@ bool UpdateManager::checkForUpdates(Release *out, bool *available, QString *err)
         return false;
     }
 
+    if (!m_skipped.isEmpty() && m_skipped == rel.versionString) {
+        m_lastCheck = (quint64)QDateTime::currentSecsSinceEpoch();
+        if (!saveState(err))
+            return false;
+        if (out) *out = Release{};
+        if (available) *available = false;
+        return true;
+    }
+
     // Durable high-water mark BEFORE any staging. A failed save blocks the
     // update entirely.
     Version currentHw;
-    const bool haveHw = parseVersion(4, effectiveHighWater(), currentHw);
+    const bool haveHw = parseVersion(componentsForProduct(QStringLiteral("triangles_v5")), effectiveHighWater(), currentHw);
     if (!haveHw || rel.version > currentHw) {
         const QString prev = m_highWater;
         m_highWater = custom.version;
@@ -529,12 +578,16 @@ bool UpdateManager::requireReadyForStaging(const Release &rel, QString *err) con
         return false;
     }
     Version hw;
-    if (m_highWater.isEmpty() || !parseVersion(4, m_highWater, hw)) {
+    if (m_highWater.isEmpty() || !parseVersion(componentsForProduct(QStringLiteral("triangles_v5")), m_highWater, hw)) {
         if (err) *err = QStringLiteral("high-water mark is not durably recorded; refusing to stage");
         return false;
     }
     if (rel.version < hw) {
         if (err) *err = QStringLiteral("target is below the durable high-water mark");
+        return false;
+    }
+    if (!m_skipped.isEmpty() && rel.versionString == m_skipped) {
+        if (err) *err = QStringLiteral("target version was skipped by the user");
         return false;
     }
     return true;
@@ -579,8 +632,11 @@ bool UpdateManager::downloadUpdate(const Release &rel, QString *stagedPath, QStr
         return false;
     }
 #if !defined(Q_OS_WIN)
-    QFile::setPermissions(m_stagingDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner |
-                                           QFileDevice::ExeOwner);
+    if (!QFile::setPermissions(m_stagingDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                          QFileDevice::ExeOwner)) {
+        if (err) *err = QStringLiteral("set staging dir permissions failed");
+        return false;
+    }
 #endif
     QStringList args = {QStringLiteral("download")};
     args << baseArgs()
@@ -633,8 +689,11 @@ void UpdateManager::startDownload(const Release &rel)
         return;
     }
 #if !defined(Q_OS_WIN)
-    QFile::setPermissions(m_stagingDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner |
-                                           QFileDevice::ExeOwner);
+    if (!QFile::setPermissions(m_stagingDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                          QFileDevice::ExeOwner)) {
+        emit downloadFinished(false, QStringLiteral("set staging dir permissions failed"));
+        return;
+    }
 #endif
     QStringList args = {QStringLiteral("download")};
     args << baseArgs()
@@ -694,36 +753,72 @@ void UpdateManager::startDownload(const Release &rel)
     m_proc->start(verifierPath(), args);
 }
 
-bool UpdateManager::canInstall(bool broadcastBusy, bool stakingTransition, bool walletWriting,
-                               bool dbShuttingDown, QString *err) const
+bool UpdateManager::canInstall(const SafetyStateProvider &state, QString *err) const
 {
-    if (broadcastBusy) {
+    if (!state) {
+        if (err) *err = QStringLiteral("wallet safety-state provider is missing — update deferred");
+        return false;
+    }
+    const SafetyState current = state();
+    if (current.broadcastBusy) {
         if (err) *err = QStringLiteral("a send/broadcast is in flight — update deferred");
         return false;
     }
-    if (stakingTransition) {
+    if (current.stakingTransition) {
         if (err) *err = QStringLiteral("staking transition in progress — update deferred");
         return false;
     }
-    if (walletWriting) {
+    if (current.walletWriting) {
         if (err) *err = QStringLiteral("wallet write in progress — update deferred");
         return false;
     }
-    if (dbShuttingDown) {
+    if (current.dbShuttingDown) {
         if (err) *err = QStringLiteral("database shutdown in progress — update deferred");
         return false;
     }
     return true;
 }
 
-bool UpdateManager::installUpdate(const QString &stagedPath, const QString &exePath,
-                                  bool broadcastBusy, bool stakingTransition, bool walletWriting,
-                                  bool dbShuttingDown, QString *err)
+static bool sameRunningApplication(const QString &exePath)
 {
-    if (!canInstall(broadcastBusy, stakingTransition, walletWriting, dbShuttingDown, err))
+    const QFileInfo a(exePath);
+    const QFileInfo b(QCoreApplication::applicationFilePath());
+    const QString ca = a.canonicalFilePath();
+    const QString cb = b.canonicalFilePath();
+    // Canonicalize both sides so a symlinked launcher cannot hide the real
+    // executable from the running-process guard.
+    if (!ca.isEmpty() && !cb.isEmpty())
+        return ca == cb;
+    return a.absoluteFilePath() == b.absoluteFilePath();
+}
+
+static bool targetInsideAppDir(const QString &exePath, const QString &appDir)
+{
+    const QString canonicalExe = QFileInfo(exePath).canonicalFilePath();
+    const QString canonicalAppDir = QFileInfo(appDir).canonicalFilePath();
+    if (canonicalExe.isEmpty() || canonicalAppDir.isEmpty())
         return false;
-    if (QFileInfo(exePath) == QFileInfo(QCoreApplication::applicationFilePath())) {
+    QString prefix = QDir::cleanPath(canonicalAppDir);
+    if (!prefix.endsWith(QLatin1Char('/')))
+        prefix += QLatin1Char('/');
+#if defined(Q_OS_WIN)
+    return QDir::cleanPath(canonicalExe).startsWith(prefix, Qt::CaseInsensitive);
+#else
+    return QDir::cleanPath(canonicalExe).startsWith(prefix);
+#endif
+}
+
+bool UpdateManager::installUpdate(const QString &stagedPath, const QString &exePath,
+                                  const SafetyStateProvider &state, QString *err)
+{
+    if (!canInstall(state, err))
+        return false;
+    if (sameRunningApplication(exePath)) {
         if (err) *err = QStringLiteral("cannot replace the running application");
+        return false;
+    }
+    if (!targetInsideAppDir(exePath, m_cfg.appDir)) {
+        if (err) *err = QStringLiteral("refusing to replace an executable outside the install directory");
         return false;
     }
     if (!m_haveRelease) {
@@ -759,9 +854,16 @@ bool UpdateManager::installUpdate(const QString &stagedPath, const QString &exeP
         if (err) *err = QStringLiteral("write backup digest failed");
         return false;
     }
-    sidecar.write((backupSha + QStringLiteral("\n")).toUtf8());
+    const QByteArray digestLine = (backupSha + QStringLiteral("\n")).toUtf8();
+    if (sidecar.write(digestLine) != digestLine.size()) {
+        sidecar.close();
+        QFile::remove(backupDigestPath(backup));
+        if (err) *err = QStringLiteral("write backup digest failed");
+        return false;
+    }
     if (!syncFileHandle(sidecar)) {
         sidecar.close();
+        QFile::remove(backupDigestPath(backup));
         if (err) *err = QStringLiteral("sync backup digest failed");
         return false;
     }
@@ -773,21 +875,46 @@ bool UpdateManager::installUpdate(const QString &stagedPath, const QString &exeP
     if (!copyFileDurable(stagedPath, stagedNew, err))
         return false;
 #if !defined(Q_OS_WIN)
-    QFile::setPermissions(stagedNew, QFileDevice::ReadOwner | QFileDevice::WriteOwner |
-                                        QFileDevice::ExeOwner);
+    if (!QFile::setPermissions(stagedNew, QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                          QFileDevice::ExeOwner)) {
+        QFile::remove(stagedNew);
+        if (err) *err = QStringLiteral("set replacement executable permissions failed");
+        return false;
+    }
 #endif
     if (!atomicReplace(stagedNew, exePath)) {
         QFile::remove(stagedNew);
         if (err) *err = QStringLiteral("replace executable failed");
         return false;
     }
+#if !defined(Q_OS_WIN)
+    {
+        const QByteArray dirPath = QFile::encodeName(exeFi.absolutePath());
+        const int fd = ::open(dirPath.constData(), O_RDONLY);
+        bool ok = fd >= 0;
+        if (ok) {
+            ok = ::fsync(fd) == 0;
+            ::close(fd);
+        }
+        if (!ok) {
+            if (err) *err = QStringLiteral("sync executable dir failed");
+            return false;
+        }
+    }
+#endif
     return true;
 }
 
-bool UpdateManager::rollback(const QString &exePath, QString *err)
+bool UpdateManager::rollback(const QString &exePath, const SafetyStateProvider &state, QString *err)
 {
-    if (QFileInfo(exePath) == QFileInfo(QCoreApplication::applicationFilePath())) {
+    if (!canInstall(state, err))
+        return false;
+    if (sameRunningApplication(exePath)) {
         if (err) *err = QStringLiteral("cannot restore the running application");
+        return false;
+    }
+    if (!targetInsideAppDir(exePath, m_cfg.appDir)) {
+        if (err) *err = QStringLiteral("refusing to restore an executable outside the install directory");
         return false;
     }
     const QString backup = backupPath(exePath);
@@ -828,14 +955,33 @@ bool UpdateManager::rollback(const QString &exePath, QString *err)
     if (!copyFileDurable(backup, staged, err))
         return false;
 #if !defined(Q_OS_WIN)
-    QFile::setPermissions(staged, QFileDevice::ReadOwner | QFileDevice::WriteOwner |
-                                     QFileDevice::ExeOwner);
+    if (!QFile::setPermissions(staged, QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                       QFileDevice::ExeOwner)) {
+        QFile::remove(staged);
+        if (err) *err = QStringLiteral("set restored executable permissions failed");
+        return false;
+    }
 #endif
     if (!atomicReplace(staged, exePath)) {
         QFile::remove(staged);
         if (err) *err = QStringLiteral("restore executable failed");
         return false;
     }
+#if !defined(Q_OS_WIN)
+    {
+        const QByteArray dirPath = QFile::encodeName(exeFi.absolutePath());
+        const int fd = ::open(dirPath.constData(), O_RDONLY);
+        bool ok = fd >= 0;
+        if (ok) {
+            ok = ::fsync(fd) == 0;
+            ::close(fd);
+        }
+        if (!ok) {
+            if (err) *err = QStringLiteral("sync executable dir failed");
+            return false;
+        }
+    }
+#endif
     // Deliberately do NOT reset the update high-water mark on local rollback.
     return true;
 }

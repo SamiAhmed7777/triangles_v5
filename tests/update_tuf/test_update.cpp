@@ -91,6 +91,21 @@ static void writeAll(const QString &path, const QByteArray &data)
     f.close();
 }
 
+static UpdateManager::SafetyStateProvider safetyState(bool broadcastBusy = false,
+                                                     bool stakingTransition = false,
+                                                     bool walletWriting = false,
+                                                     bool dbShuttingDown = false)
+{
+    return [=]() {
+        UpdateManager::SafetyState state;
+        state.broadcastBusy = broadcastBusy;
+        state.stakingTransition = stakingTransition;
+        state.walletWriting = walletWriting;
+        state.dbShuttingDown = dbShuttingDown;
+        return state;
+    };
+}
+
 static UpdateManager::Config fixtureConfig(const QString &profileDir, const QString &caseName)
 {
     const QString repo = fixturesDir() + "/" + caseName;
@@ -339,8 +354,8 @@ static void testSchemeGating()
 {
     QString err;
 
-    // This suite is compiled with QT_DEBUG (see CMakeLists.txt) so the
-    // file:// fixtures remain usable.
+    // This suite explicitly defines TRIANGLES_UPDATE_INSECURE_TESTING
+    // (see CMakeLists.txt) so the file:// fixtures remain usable.
     CHECK(UpdateManager::allowInsecureUpdateConfig());
 
     // Release rule (allowInsecure=false): https only.
@@ -427,17 +442,42 @@ static void testStateAndGuards()
         UpdateManager mgr(fixtureConfig(tmp.path(), QStringLiteral("valid")));
         const QString running = QCoreApplication::applicationFilePath();
         QString err;
-        CHECK(!mgr.installUpdate(QString(), running, false, false, false, false, &err));
+        CHECK(!mgr.installUpdate(QString(), running, safetyState(), &err));
         CHECK(err.contains(QStringLiteral("running application")));
         err.clear();
-        CHECK(!mgr.rollback(running, &err));
+        CHECK(!mgr.rollback(running, safetyState(), &err));
         CHECK(err.contains(QStringLiteral("running application")));
+#if !defined(Q_OS_WIN)
+        // A symlink to the running executable resolves to the same forbidden target.
+        const QString alias = tmp.path() + "/running-alias";
+        CHECK(QFile::link(running, alias));
+        err.clear();
+        CHECK(!mgr.installUpdate(QString(), alias, safetyState(), &err));
+        CHECK(err.contains(QStringLiteral("running application")));
+#endif
+    }
+    // Install and rollback never touch a binary outside the install directory.
+    {
+        QTemporaryDir app;
+        QTemporaryDir outside;
+        const QString exe = outside.path() + "/triangles-qt";
+        writeAll(exe, "keep-outside-binary");
+        UpdateManager mgr(fixtureConfig(app.path(), QStringLiteral("valid")));
+        QString err;
+        CHECK(!mgr.installUpdate(QString(), exe, safetyState(), &err));
+        CHECK(err.contains(QStringLiteral("outside the install directory")));
+        err.clear();
+        CHECK(!mgr.rollback(exe, safetyState(), &err));
+        CHECK(err.contains(QStringLiteral("outside the install directory")));
+        CHECK(readAll(exe) == "keep-outside-binary");
     }
     // Only a string (including the initial empty string) is valid here.
     for (const QByteArray &data : {
              QByteArrayLiteral(R"({"product":"triangles_v5"})"),
              QByteArrayLiteral(R"({"product":"triangles_v5","highest_verified_version":null})"),
-             QByteArrayLiteral(R"({"product":"triangles_v5","highest_verified_version":42})")}) {
+             QByteArrayLiteral(R"({"product":"triangles_v5","highest_verified_version":42})"),
+             QByteArrayLiteral(R"({"product":"triangles_v5","highest_verified_version":"","skipped_version":42})"),
+             QByteArrayLiteral(R"({"product":"triangles_v5","highest_verified_version":"","skipped_version":"6.2"})")}) {
         QTemporaryDir tmp;
         QDir().mkpath(tmp.path() + "/updates");
         UpdateManager mgr(fixtureConfig(tmp.path(), QStringLiteral("valid")));
@@ -477,6 +517,38 @@ static void testStateAndGuards()
         CHECK(mgr2.loadState());
         CHECK(mgr2.backgroundDownload());
     }
+    // A skipped release is hidden and cannot be staged until explicitly cleared.
+    {
+        QTemporaryDir tmp;
+        UpdateManager mgr(fixtureConfig(tmp.path(), QStringLiteral("valid")));
+        Release rel;
+        bool available = false;
+        QString err;
+        CHECK(mgr.checkForUpdates(&rel, &available, &err));
+        CHECK(available);
+        const QString offeredVersion = rel.versionString;
+        CHECK(!mgr.setSkippedVersion(QStringLiteral("6.2"), &err));
+        CHECK(mgr.skippedVersion().isEmpty());
+        CHECK(mgr.setSkippedVersion(offeredVersion, &err));
+        CHECK(mgr.skippedVersion() == offeredVersion);
+        QString staged;
+        CHECK(!mgr.downloadUpdate(rel, &staged, &err));
+        CHECK(err.contains(QStringLiteral("skipped")));
+        err.clear();
+        CHECK(mgr.checkForUpdates(&rel, &available, &err));
+        CHECK(!available);
+        UpdateManager persisted(fixtureConfig(tmp.path(), QStringLiteral("valid")));
+        CHECK(persisted.loadState(&err));
+        CHECK(persisted.skippedVersion() == offeredVersion);
+        available = true;
+        CHECK(persisted.checkForUpdates(&rel, &available, &err));
+        CHECK(!available);
+        CHECK(persisted.setSkippedVersion(QString(), &err));
+        available = false;
+        CHECK(persisted.checkForUpdates(&rel, &available, &err));
+        CHECK(available);
+    }
+
     // install preserves wallet/chain data, keeps a verified backup, rollback
     // restores and does NOT reset the high-water mark
     {
@@ -503,18 +575,27 @@ static void testStateAndGuards()
         QByteArray badStaged = goodStaged;
         badStaged[0] = badStaged[0] ^ 0xff;
         writeAll(staged, badStaged);
-        CHECK(!mgr.installUpdate(staged, exe, false, false, false, false, &err));
+        CHECK(!mgr.installUpdate(staged, exe, safetyState(), &err));
         CHECK(readAll(exe) == "old-binary");
         writeAll(staged, goodStaged);
 
         // safety guards
-        CHECK(!mgr.installUpdate(staged, exe, true, false, false, false, &err));
-        CHECK(!mgr.installUpdate(staged, exe, false, true, false, false, &err));
-        CHECK(!mgr.installUpdate(staged, exe, false, false, true, false, &err));
-        CHECK(!mgr.installUpdate(staged, exe, false, false, false, true, &err));
+        CHECK(!mgr.installUpdate(staged, exe, safetyState(true), &err));
+        CHECK(!mgr.installUpdate(staged, exe, safetyState(false, true), &err));
+        CHECK(!mgr.installUpdate(staged, exe, safetyState(false, false, true), &err));
+        CHECK(!mgr.installUpdate(staged, exe, safetyState(false, false, false, true), &err));
         CHECK(readAll(exe) == "old-binary");
 
-        CHECK_MSG(mgr.installUpdate(staged, exe, false, false, false, false, &err), err);
+        // Failure to create the trusted backup digest must abort installation
+        // without replacing the current executable.
+        const QString blockedSidecar = UpdateManager::backupDigestPath(UpdateManager::backupPath(exe));
+        CHECK(QDir().mkpath(blockedSidecar));
+        CHECK(!mgr.installUpdate(staged, exe, safetyState(), &err));
+        CHECK(err.contains(QStringLiteral("backup digest")));
+        CHECK(readAll(exe) == "old-binary");
+        CHECK(QDir(blockedSidecar).rmdir(blockedSidecar));
+
+        CHECK_MSG(mgr.installUpdate(staged, exe, safetyState(), &err), err);
         CHECK(readAll(exe) != "old-binary");
         CHECK(sha256Hex(readAll(exe)) == rel.sha256);
         CHECK(readAll(UpdateManager::backupPath(exe)) == "old-binary");
@@ -523,14 +604,24 @@ static void testStateAndGuards()
         CHECK(readAll(app + "/chainstate/0000000000.ldb") == "blocks");
         CHECK(readAll(app + "/settings.json") == "{\"keep\":true}");
 
-        CHECK_MSG(mgr.rollback(exe, &err), err);
+        CHECK_MSG(mgr.rollback(exe, safetyState(), &err), err);
+        CHECK(readAll(exe) == "old-binary");
+
+        // Rollback queries the same live safety state and also fails closed
+        // when no provider has been wired.
+        CHECK(!mgr.rollback(exe, safetyState(true), &err));
+        CHECK(!mgr.rollback(exe, safetyState(false, true), &err));
+        CHECK(!mgr.rollback(exe, safetyState(false, false, true), &err));
+        CHECK(!mgr.rollback(exe, safetyState(false, false, false, true), &err));
+        CHECK(!mgr.rollback(exe, UpdateManager::SafetyStateProvider{}, &err));
+        CHECK(err.contains(QStringLiteral("provider")));
         CHECK(readAll(exe) == "old-binary");
 
         // A backup without its SHA256 sidecar is refused (verified-rollback contract).
         const QString sidecar = UpdateManager::backupDigestPath(UpdateManager::backupPath(exe));
         const QByteArray savedSidecar = readAll(sidecar);
         QFile::remove(sidecar);
-        CHECK(!mgr.rollback(exe, &err));
+        CHECK(!mgr.rollback(exe, safetyState(), &err));
         writeAll(sidecar, savedSidecar);
         CHECK(readAll(app + "/wallet.dat") == "seed-keys-do-not-touch");
         CHECK(readAll(app + "/chainstate/0000000000.ldb") == "blocks");

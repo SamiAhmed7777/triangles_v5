@@ -150,9 +150,10 @@ fn load_repository(f: &HashMap<String, String>) -> Result<tough::Repository, Str
     let meta_url = Url::parse(need(f, "metadata-url")).map_err(|e| format!("metadata url: {e}"))?;
     let targets_url = Url::parse(need(f, "targets-url")).map_err(|e| format!("targets url: {e}"))?;
     for u in [&meta_url, &targets_url] {
-        // file: repositories exist only for offline fixture tests; release
-        // builds (no debug assertions) accept https only.
-        let allowed = u.scheme() == "https" || (cfg!(debug_assertions) && u.scheme() == "file");
+        // file: repositories exist only for explicitly opted-in test builds;
+        // release builds accept https only.
+        let allowed = u.scheme() == "https"
+            || (cfg!(test) || cfg!(feature = "insecure-testing")) && u.scheme() == "file";
         if !allowed {
             return Err(format!("refusing non-https update repository: {}", u.scheme()));
         }
@@ -169,7 +170,8 @@ fn load_repository(f: &HashMap<String, String>) -> Result<tough::Repository, Str
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&datastore, std::fs::Permissions::from_mode(0o700));
+        std::fs::set_permissions(&datastore, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("set datastore permissions: {e}"))?;
     }
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -320,7 +322,9 @@ fn cmd_download(f: &HashMap<String, String>) -> Value {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o700));
+        if let Err(e) = std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o700)) {
+            fail(&format!("set staging permissions: {e}"));
+        }
     }
     let final_path = staging.join(target_name);
     let tmp_path = staging.join(format!(".{target_name}.part"));
