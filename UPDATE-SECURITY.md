@@ -91,12 +91,12 @@ no real wallets, funds, broadcast, or release publication.
   `src/update/updateclient.{h,cpp}` re-checks the shared post-authentication
   policy (`updatepolicy.{h,cpp}`), persists the high-water mark durably before
   staging, downloads into a private staging directory with length/SHA256
-  verification and partial cleanup, and offers explicit Check / Download /
-  Install / Restore actions plus a background-download preference. Restart
-  installation is refused and shown disabled. Installation and rollback touch
-  only the executable, its verified `.bak` backup and digest sidecar; wallet
-  and blockchain data are never modified, and rollback keeps the high-water
-  mark.
+  verification and partial cleanup, and offers Check and Download actions.
+  Background downloads follow an explicit check. The GUI cannot replace or
+  restore the running wallet. The replacement and rollback routines are
+  exercised on disposable files only. A separate installer with verified
+  shutdown and platform package handling is still required. Restart installation
+  remains disabled.
 - **Tests:** synthetic TUF fixtures generated with `python-tuf` 6.0.0
   (`tests/update_tuf/generate_fixtures.py`) cover policy conformance, valid
   selection, expiry, root rotation (valid and missing old signature), signature

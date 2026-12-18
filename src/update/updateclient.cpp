@@ -226,7 +226,13 @@ bool UpdateManager::loadState(QString *err)
         if (err) *err = QStringLiteral("update state belongs to another product");
         return false;
     }
-    const QString hw = o.value(QStringLiteral("highest_verified_version")).toString();
+    const QJsonValue versionValue = o.value(QStringLiteral("highest_verified_version"));
+    if (!versionValue.isString()) {
+        m_corrupt = true;
+        if (err) *err = QStringLiteral("update state has a missing or invalid high-water mark");
+        return false;
+    }
+    const QString hw = versionValue.toString();
     if (!hw.isEmpty()) {
         Version v;
         if (!parseVersion(4, hw, v)) {
@@ -272,9 +278,7 @@ bool UpdateManager::writeStateDurable(const QJsonObject &obj, QString *err)
         return false;
     }
     f.close();
-#if defined(Q_OS_WIN)
-    QFile::remove(m_statePath);
-#endif
+    // MoveFileExW already replaces the destination. Keep the old state if replacement fails.
     if (!atomicReplace(tmp, m_statePath)) {
         QFile::remove(tmp);
         if (err) *err = QStringLiteral("replace update state failed");
@@ -305,8 +309,12 @@ bool UpdateManager::setBackgroundDownload(bool enabled, QString *err)
         if (err) *err = QStringLiteral("update state is unreadable");
         return false;
     }
+    const bool previous = m_background;
     m_background = enabled;
-    return saveState(err);
+    if (saveState(err))
+        return true;
+    m_background = previous;
+    return false;
 }
 
 bool UpdateManager::setInstallOnRestart(bool enabled, QString *err)
@@ -392,6 +400,9 @@ bool UpdateManager::runVerifier(const QStringList &args, QJsonObject *out, QStri
 bool UpdateManager::checkForUpdates(Release *out, bool *available, QString *err)
 {
     if (available) *available = false;
+    // A failed refresh must not leave the previous offer usable.
+    m_haveRelease = false;
+    m_release = Release{};
     if (m_corrupt) {
         if (err) *err = QStringLiteral("update state is unreadable; refusing managed updates");
         return false;
@@ -690,6 +701,10 @@ bool UpdateManager::installUpdate(const QString &stagedPath, const QString &exeP
 {
     if (!canInstall(broadcastBusy, stakingTransition, walletWriting, dbShuttingDown, err))
         return false;
+    if (QFileInfo(exePath) == QFileInfo(QCoreApplication::applicationFilePath())) {
+        if (err) *err = QStringLiteral("cannot replace the running application");
+        return false;
+    }
     if (!m_haveRelease) {
         if (err) *err = QStringLiteral("no authenticated update is ready to install");
         return false;
@@ -750,6 +765,10 @@ bool UpdateManager::installUpdate(const QString &stagedPath, const QString &exeP
 
 bool UpdateManager::rollback(const QString &exePath, QString *err)
 {
+    if (QFileInfo(exePath) == QFileInfo(QCoreApplication::applicationFilePath())) {
+        if (err) *err = QStringLiteral("cannot restore the running application");
+        return false;
+    }
     const QString backup = backupPath(exePath);
     if (!QFileInfo::exists(backup)) {
         if (err) *err = QStringLiteral("no previous version kept at %1").arg(backup);

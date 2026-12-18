@@ -374,6 +374,28 @@ static void testSchemeGating()
 
 static void testStateAndGuards()
 {
+    // A failed refresh revokes a previously authenticated download offer.
+    {
+        QTemporaryDir tmp;
+        CHECK(tmp.isValid());
+        auto cfg = fixtureConfig(tmp.path(), QStringLiteral("valid"));
+        const QString copy = tmp.filePath(QStringLiteral("temporary-root.json"));
+        CHECK(QFile::copy(cfg.trustRoot, copy));
+        cfg.trustRoot = copy;
+        UpdateManager mgr(cfg);
+        CHECK(mgr.loadState());
+        Release oldOffer, refreshed;
+        bool available = false;
+        QString err, staged;
+        CHECK_MSG(mgr.checkForUpdates(&oldOffer, &available, &err), err);
+        CHECK(available);
+        CHECK(QFile::remove(copy));
+        CHECK(!mgr.checkForUpdates(&refreshed, &available, &err));
+        CHECK(!available);
+        err.clear();
+        CHECK(!mgr.downloadUpdate(oldOffer, &staged, &err));
+        CHECK(err.contains(QStringLiteral("no authenticated release")));
+    }
     // no trust root -> managed updates unavailable
     {
         QTemporaryDir tmp;
@@ -399,12 +421,40 @@ static void testStateAndGuards()
         bool available = false;
         CHECK(!mgr.checkForUpdates(&rel, &available, &err));
     }
+    // The manager must refuse the active test process before any file operation.
+    {
+        QTemporaryDir tmp;
+        UpdateManager mgr(fixtureConfig(tmp.path(), QStringLiteral("valid")));
+        const QString running = QCoreApplication::applicationFilePath();
+        QString err;
+        CHECK(!mgr.installUpdate(QString(), running, false, false, false, false, &err));
+        CHECK(err.contains(QStringLiteral("running application")));
+        err.clear();
+        CHECK(!mgr.rollback(running, &err));
+        CHECK(err.contains(QStringLiteral("running application")));
+    }
+    // Only a string (including the initial empty string) is valid here.
+    for (const QByteArray &data : {
+             QByteArrayLiteral(R"({"product":"triangles_v5"})"),
+             QByteArrayLiteral(R"({"product":"triangles_v5","highest_verified_version":null})"),
+             QByteArrayLiteral(R"({"product":"triangles_v5","highest_verified_version":42})")}) {
+        QTemporaryDir tmp;
+        QDir().mkpath(tmp.path() + "/updates");
+        UpdateManager mgr(fixtureConfig(tmp.path(), QStringLiteral("valid")));
+        writeAll(mgr.statePath(), data);
+        CHECK(!mgr.loadState());
+        CHECK(mgr.stateCorrupt());
+        CHECK(!mgr.setBackgroundDownload(true));
+        CHECK(readAll(mgr.statePath()) == data);
+    }
     // high-water save failure blocks staging
     {
         QTemporaryDir tmp;
         // make `updates` a regular file so creating updates/state.json fails
         writeAll(tmp.path() + "/updates", "blocker");
         UpdateManager mgr(fixtureConfig(tmp.path(), QStringLiteral("valid")));
+        CHECK(!mgr.setBackgroundDownload(true));
+        CHECK(!mgr.backgroundDownload());
         Release rel;
         bool available = false;
         QString err;

@@ -84,8 +84,7 @@ OptionsDialog::OptionsDialog(QWidget *parent) :
     updateDataDirFreeSpace();
 
     /* Authenticated software updates section (TUF metadata via the native
-       tri-update-verifier helper). Install is explicit; restart-install is
-       disabled pending independent review. */
+       tri-update-verifier helper). The running GUI only checks and stages updates. */
     const QString installedVersion = QString("%1.%2.%3.%4")
         .arg(CLIENT_VERSION_MAJOR).arg(CLIENT_VERSION_MINOR)
         .arg(CLIENT_VERSION_REVISION).arg(CLIENT_VERSION_BUILD);
@@ -95,7 +94,6 @@ OptionsDialog::OptionsDialog(QWidget *parent) :
         installedVersion);
     m_updateMgr = new update::UpdateManager(updCfg, this);
     m_updateMgr->loadState();
-    m_updateStagedPath.clear();
 
     QGroupBox *groupUpdates = new QGroupBox(tr("Software Updates"), this);
     groupUpdates->setStyleSheet(
@@ -117,20 +115,19 @@ OptionsDialog::OptionsDialog(QWidget *parent) :
     QHBoxLayout *updBtns = new QHBoxLayout();
     QPushButton *checkBtn = new QPushButton(tr("Check for updates"), groupUpdates);
     m_updateDownloadButton = new QPushButton(tr("Download update"), groupUpdates);
-    m_updateInstallButton = new QPushButton(tr("Install downloaded update"), groupUpdates);
-    QPushButton *restoreBtn = new QPushButton(tr("Restore previous version"), groupUpdates);
     m_updateDownloadButton->setEnabled(false);
-    m_updateInstallButton->setEnabled(false);
     updBtns->addWidget(checkBtn);
     updBtns->addWidget(m_updateDownloadButton);
-    updBtns->addWidget(m_updateInstallButton);
-    updBtns->addWidget(restoreBtn);
     updLayout->addLayout(updBtns);
 
     m_updateBackgroundCheck = new QCheckBox(
-        tr("Download updates in the background (install stays manual)"), groupUpdates);
+        tr("Download available updates after checking"), groupUpdates);
     m_updateBackgroundCheck->setChecked(m_updateMgr->backgroundDownload());
     updLayout->addWidget(m_updateBackgroundCheck);
+    auto *installNotice = new QLabel(
+        tr("Installation and restore require a separate installer after wallet shutdown."), groupUpdates);
+    installNotice->setWordWrap(true);
+    updLayout->addWidget(installNotice);
     QCheckBox *restartCheck = new QCheckBox(
         tr("Install updates on restart (disabled pending independent review)"), groupUpdates);
     restartCheck->setEnabled(false);
@@ -143,15 +140,18 @@ OptionsDialog::OptionsDialog(QWidget *parent) :
 
     connect(m_updateBackgroundCheck, &QCheckBox::toggled, this, [this](bool on) {
         QString err;
-        if (!m_updateMgr->setBackgroundDownload(on, &err))
+        if (!m_updateMgr->setBackgroundDownload(on, &err)) {
+            const bool blocked = m_updateBackgroundCheck->blockSignals(true);
+            m_updateBackgroundCheck->setChecked(m_updateMgr->backgroundDownload());
+            m_updateBackgroundCheck->blockSignals(blocked);
             m_updateStatusLabel->setText(tr("Update preference: %1").arg(err));
+        }
     });
     connect(checkBtn, &QPushButton::clicked, this, [this]() {
         update::Release rel;
         bool available = false;
         QString err;
         m_updateStatusLabel->setText(tr("Checking authenticated update metadata..."));
-        QCoreApplication::processEvents();
         if (!m_updateMgr->checkForUpdates(&rel, &available, &err)) {
             m_updateStatusLabel->setText(tr("Update check failed: %1").arg(err));
             m_updateDownloadButton->setEnabled(false);
@@ -165,7 +165,6 @@ OptionsDialog::OptionsDialog(QWidget *parent) :
         m_updateStatusLabel->setText(
             tr("Update %1 is available (authenticated TUF metadata).").arg(rel.versionString));
         m_updateDownloadButton->setEnabled(true);
-        m_updateInstallButton->setEnabled(false);
         if (m_updateMgr->backgroundDownload()) {
             m_updateStatusLabel->setText(
                 tr("Downloading %1 in the background...").arg(rel.versionString));
@@ -173,8 +172,6 @@ OptionsDialog::OptionsDialog(QWidget *parent) :
         }
     });
     connect(m_updateDownloadButton, &QPushButton::clicked, this, [this]() {
-        m_updateStagedPath.clear();
-        m_updateInstallButton->setEnabled(false);
         m_updateStatusLabel->setText(tr("Downloading and verifying update..."));
         m_updateMgr->startDownload(m_updateMgr->lastRelease());
     });
@@ -187,45 +184,11 @@ OptionsDialog::OptionsDialog(QWidget *parent) :
             [this](bool ok, const QString &pathOrError) {
         if (!ok) {
             m_updateStatusLabel->setText(tr("Update download failed: %1").arg(pathOrError));
-            m_updateInstallButton->setEnabled(false);
-            return;
-        }
-        m_updateStagedPath = pathOrError;
-        m_updateStatusLabel->setText(
-            tr("Update verified and staged. Install to restart the wallet."));
-        m_updateInstallButton->setEnabled(true);
-    });
-    connect(m_updateInstallButton, &QPushButton::clicked, this, [this]() {
-        if (m_updateStagedPath.isEmpty())
-            return;
-        if (QMessageBox::question(this, tr("Install update"),
-                tr("Install the verified update now? Wallet and blockchain data are not modified."),
-                QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes)
-            return;
-        QString err;
-        if (!m_updateMgr->installUpdate(m_updateStagedPath,
-                QCoreApplication::applicationFilePath(),
-                false, false, false, false, &err)) {
-            m_updateStatusLabel->setText(tr("Install failed: %1").arg(err));
             return;
         }
         m_updateStatusLabel->setText(
-            tr("Update installed. Restart the wallet to use the new version."));
+            tr("Update verified and staged. Installation and restore are unavailable while the wallet is running."));
     });
-    connect(restoreBtn, &QPushButton::clicked, this, [this]() {
-        if (QMessageBox::question(this, tr("Restore previous version"),
-                tr("Restore the previous wallet executable? The update high-water mark is kept."),
-                QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes)
-            return;
-        QString err;
-        if (!m_updateMgr->rollback(QCoreApplication::applicationFilePath(), &err)) {
-            m_updateStatusLabel->setText(tr("Restore failed: %1").arg(err));
-            return;
-        }
-        m_updateStatusLabel->setText(
-            tr("Previous version restored. Restart the wallet to use it."));
-    });
-
     /* Network elements init */
 #ifndef USE_UPNP
     ui->mapPortUpnp->setEnabled(false);

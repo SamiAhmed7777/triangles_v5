@@ -80,9 +80,7 @@ private:
     update::UpdateManager *m_updateMgr;
     QLabel *m_updateStatusLabel;
     QPushButton *m_updateDownloadButton;
-    QPushButton *m_updateInstallButton;
     QCheckBox *m_updateBackgroundCheck;
-    QString m_updateStagedPath;
 };
 
 #endif // OPTIONSDIALOG_H
