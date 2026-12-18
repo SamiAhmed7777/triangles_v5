@@ -428,6 +428,13 @@ static void testStateAndGuards()
 
         CHECK_MSG(mgr.rollback(exe, &err), err);
         CHECK(readAll(exe) == "old-binary");
+
+        // A backup without its SHA256 sidecar is refused (verified-rollback contract).
+        const QString sidecar = UpdateManager::backupDigestPath(UpdateManager::backupPath(exe));
+        const QByteArray savedSidecar = readAll(sidecar);
+        QFile::remove(sidecar);
+        CHECK(!mgr.rollback(exe, &err));
+        writeAll(sidecar, savedSidecar);
         CHECK(readAll(app + "/wallet.dat") == "seed-keys-do-not-touch");
         CHECK(readAll(app + "/chainstate/0000000000.ldb") == "blocks");
 

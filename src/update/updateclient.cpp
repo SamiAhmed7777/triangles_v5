@@ -724,7 +724,11 @@ bool UpdateManager::rollback(const QString &exePath, QString *err)
         return false;
     }
     const QString side = backupDigestPath(backup);
-    if (QFileInfo::exists(side)) {
+    if (!QFileInfo::exists(side)) {
+        if (err) *err = QStringLiteral("previous executable backup has no verified SHA256 sidecar");
+        return false;
+    }
+    {
         QFile sf(side);
         if (!sf.open(QIODevice::ReadOnly)) {
             if (err) *err = QStringLiteral("read backup digest failed");
