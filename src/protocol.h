@@ -65,6 +65,12 @@ class CMessageHeader
         unsigned int nChecksum;
 };
 
+// The historical spelling "getwalletaddr" is thirteen characters and was
+// truncated by the unchanged 12-byte CMessageHeader wire field.
+static constexpr char ONION_WALLET_ADDRESS_REQUEST[] = "getwalletadd";
+static_assert(sizeof(ONION_WALLET_ADDRESS_REQUEST) - 1 <= CMessageHeader::COMMAND_SIZE,
+              "onion wallet request must fit the existing wire command field");
+
 /** nServices flags */
 enum
 {
