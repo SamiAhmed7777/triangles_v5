@@ -159,7 +159,7 @@ bool checkTargetMetadata(const LocalPolicy &local, const TargetCustom &custom,
         if (err) *err = QStringLiteral("below high-water");
         return false;
     }
-    if (length == 0 || length > (quint64)512 * 1024 * 1024) {
+    if (length == 0 || length > kMaxTargetBytes) {
         if (err) *err = QStringLiteral("incorrect length");
         return false;
     }

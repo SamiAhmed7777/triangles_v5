@@ -269,7 +269,21 @@ bool UpdateManager::loadState(QString *err)
     m_skipped = skipped;
     m_lastCheck = (quint64)o.value(QStringLiteral("last_check_epoch")).toDouble();
     m_background = o.value(QStringLiteral("background_download")).toBool(false);
-    // install_on_restart is always forced off until independently reviewed.
+    // The install-on-restart preference is honored only when the build opted
+    // into the independently-reviewed restart-install gate. A stale true in the
+    // state file is clamped to false on gate-off builds (defense in depth: the
+    // compiled gate is the sole authority, never the persisted value alone).
+    m_installOnRestart = o.value(QStringLiteral("install_on_restart")).toBool(false) && allowRestartInstall();
+    // The pending release is revalidated field by field; a malformed entry is
+    // not fatal to the rest of the state, it simply leaves nothing pending.
+    if (o.contains(QStringLiteral("pending_release"))) {
+        const QJsonValue pendingValue = o.value(QStringLiteral("pending_release"));
+        Release rel;
+        if (pendingValue.isObject() && releaseFromJson(pendingValue.toObject(), &rel, nullptr)) {
+            m_release = rel;
+            m_haveRelease = true;
+        }
+    }
     return true;
 }
 
@@ -329,6 +343,79 @@ bool UpdateManager::writeStateDurable(const QJsonObject &obj, QString *err)
     return true;
 }
 
+QJsonObject UpdateManager::releaseToJson(const Release &rel)
+{
+    QJsonObject obj;
+    obj.insert("product", rel.product);
+    obj.insert("channel", rel.channel);
+    obj.insert("platform", rel.platform);
+    obj.insert("package", rel.package);
+    obj.insert("version", rel.versionString);
+    obj.insert("target_name", rel.targetName);
+    obj.insert("sha256", rel.sha256);
+    obj.insert("length", static_cast<double>(rel.length));
+    return obj;
+}
+
+bool UpdateManager::releaseFromJson(const QJsonObject &obj, Release *out, QString *err)
+{
+    auto fail = [&err](const QString &why) {
+        if (err)
+            *err = why;
+        return false;
+    };
+    auto field = [](const QJsonObject &o, const char *key, QString *dst) {
+        const QJsonValue value = o.value(QLatin1String(key));
+        if (!value.isString() || value.toString().isEmpty())
+            return false;
+        *dst = value.toString();
+        return true;
+    };
+
+    Release rel;
+    if (!field(obj, "product", &rel.product) || !field(obj, "channel", &rel.channel)
+        || !field(obj, "platform", &rel.platform) || !field(obj, "package", &rel.package)
+        || !field(obj, "version", &rel.versionString)
+        || !field(obj, "target_name", &rel.targetName) || !field(obj, "sha256", &rel.sha256))
+        return fail(QStringLiteral("persisted release is missing or malformed a required field"));
+
+    // The state file is a cache, not authority: re-derive every field instead
+    // of trusting what was written.
+    const int components = componentsForProduct(rel.product);
+    if (components <= 0)
+        return fail(QStringLiteral("persisted release names an unknown product"));
+    if (!parseVersion(components, rel.versionString, rel.version))
+        return fail(QStringLiteral("persisted release version does not parse"));
+    if (!isHex64(rel.sha256))
+        return fail(QStringLiteral("persisted release sha256 is not a 64-character hex digest"));
+    // target_name is joined onto the staging directory, so it must stay a
+    // single safe component — a traversal segment would escape that directory.
+    if (rel.targetName == QLatin1String(".") || rel.targetName == QLatin1String("..")
+        || rel.targetName.contains(QLatin1Char('/'))
+        || rel.targetName.contains(QLatin1Char('\\'))
+        || QFileInfo(rel.targetName).fileName() != rel.targetName)
+        return fail(QStringLiteral("persisted release target name is not a single path component"));
+
+    const QJsonValue lengthValue = obj.value(QStringLiteral("length"));
+    if (!lengthValue.isDouble())
+        return fail(QStringLiteral("persisted release length is missing or not a number"));
+    bool lengthOk = false;
+    const quint64 length = lengthValue.toVariant().toULongLong(&lengthOk);
+    if (!lengthOk || lengthValue.toDouble() < 0.0)
+        return fail(QStringLiteral("persisted release length is not a non-negative integer"));
+    // A length of 0 or beyond the size cap can never describe a real target,
+    // so it must not be able to authorize one. This is the same bound the
+    // verifier enforces on --length, and the same bound the Rust twin
+    // (tri7) applies when it loads a persisted release.
+    if (length == 0 || length > kMaxTargetBytes)
+        return fail(QStringLiteral("persisted release length is outside the allowed range"));
+    rel.length = length;
+
+    if (out)
+        *out = rel;
+    return true;
+}
+
 bool UpdateManager::saveState(QString *err)
 {
     if (m_corrupt) {
@@ -341,7 +428,16 @@ bool UpdateManager::saveState(QString *err)
     o.insert(QStringLiteral("skipped_version"), m_skipped);
     o.insert(QStringLiteral("last_check_epoch"), (double)QDateTime::currentSecsSinceEpoch());
     o.insert(QStringLiteral("background_download"), m_background);
-    o.insert(QStringLiteral("install_on_restart"), false);
+    // Persist the actual preference. On gate-off builds m_installOnRestart is
+    // always false (setInstallOnRestart refuses to enable it and loadState
+    // clamps any stale value), so production state keeps writing false.
+    o.insert(QStringLiteral("install_on_restart"), m_installOnRestart);
+    // The pending release is part of the durable record: a restart lands in a
+    // fresh process that must be able to finish the install from state alone.
+    if (m_haveRelease)
+        o.insert(QStringLiteral("pending_release"), releaseToJson(m_release));
+    else
+        o.remove(QStringLiteral("pending_release"));
     return writeStateDurable(o, err);
 }
 
@@ -380,14 +476,23 @@ bool UpdateManager::setBackgroundDownload(bool enabled, QString *err)
 
 bool UpdateManager::setInstallOnRestart(bool enabled, QString *err)
 {
-    if (enabled) {
+    if (m_corrupt) {
+        if (err) *err = QStringLiteral("update state is unreadable");
+        return false;
+    }
+    if (enabled && !allowRestartInstall()) {
         if (err)
             *err = QStringLiteral(
                 "install-on-restart is disabled until signing, packaging and clean-shutdown "
                 "behavior are independently reviewed and validated");
         return false;
     }
-    return saveState(err);
+    const bool previous = m_installOnRestart;
+    m_installOnRestart = enabled;
+    if (saveState(err))
+        return true;
+    m_installOnRestart = previous;
+    return false;
 }
 
 QStringList UpdateManager::baseArgs() const
@@ -537,7 +642,11 @@ bool UpdateManager::checkForUpdates(Release *out, bool *available, QString *err)
     }
 
     if (!m_skipped.isEmpty() && m_skipped == rel.versionString) {
+        // A skipped release must not survive as pending: a restart would
+        // otherwise install what the user just hid.
         m_lastCheck = (quint64)QDateTime::currentSecsSinceEpoch();
+        m_release = Release{};
+        m_haveRelease = false;
         if (!saveState(err))
             return false;
         if (out) *out = Release{};
@@ -545,23 +654,25 @@ bool UpdateManager::checkForUpdates(Release *out, bool *available, QString *err)
         return true;
     }
 
-    // Durable high-water mark BEFORE any staging. A failed save blocks the
-    // update entirely.
+    // Durable high-water mark AND pending release BEFORE any staging. One
+    // save persists both, so a restart can finish the install from state
+    // alone; a failed save blocks the update and restores both.
+    const QString prevHighWater = m_highWater;
+    const bool prevHaveRelease = m_haveRelease;
+    const Release prevRelease = m_release;
     Version currentHw;
     const bool haveHw = parseVersion(componentsForProduct(QStringLiteral("triangles_v5")), effectiveHighWater(), currentHw);
-    if (!haveHw || rel.version > currentHw) {
-        const QString prev = m_highWater;
+    m_release = rel;
+    m_haveRelease = true;
+    if (!haveHw || rel.version > currentHw)
         m_highWater = custom.version;
-        if (!saveState(err)) {
-            m_highWater = prev;
-            return false;
-        }
-    } else if (!saveState(err)) {
+    if (!saveState(err)) {
+        m_highWater = prevHighWater;
+        m_haveRelease = prevHaveRelease;
+        m_release = prevRelease;
         return false;
     }
     m_lastCheck = (quint64)QDateTime::currentSecsSinceEpoch();
-    m_release = rel;
-    m_haveRelease = true;
     if (out) *out = rel;
     if (available) *available = true;
     return true;
@@ -882,6 +993,25 @@ bool UpdateManager::installUpdate(const QString &stagedPath, const QString &exeP
         return false;
     }
 #endif
+    // The replacement is about to become durable. Clear the pending release
+    // BEFORE the replace, and write that durable state to disk, so a later
+    // startup cannot reinstall the same release and overwrite the rollback
+    // backup with the already-installed binary.
+    //
+    // Clearing first matters: if the state write failed AFTER the replace,
+    // the stale pending release would still be on disk and a later restart
+    // could reinstall over the freshly installed binary and destroy the
+    // rollback backup. With the clear up front, a failure here aborts the
+    // install BEFORE anything was replaced.
+    m_release = Release{};
+    m_haveRelease = false;
+    QString clearErr;
+    if (!saveState(&clearErr)) {
+        if (err)
+            *err = QStringLiteral("cannot clear the pending release; refusing to replace the "
+                                   "executable: ") + clearErr;
+        return false;
+    }
     if (!atomicReplace(stagedNew, exePath)) {
         QFile::remove(stagedNew);
         if (err) *err = QStringLiteral("replace executable failed");
@@ -983,6 +1113,74 @@ bool UpdateManager::rollback(const QString &exePath, const SafetyStateProvider &
     }
 #endif
     // Deliberately do NOT reset the update high-water mark on local rollback.
+    return true;
+}
+
+bool UpdateManager::applyPendingRestartInstall(const QString &stagedPath, const QString &exePath,
+                                               const SafetyStateProvider &state, QString *err)
+{
+    if (!allowRestartInstall()) {
+        if (err)
+            *err = QStringLiteral(
+                "restart-install gate has not been independently reviewed and validated");
+        return false;
+    }
+    if (!m_installOnRestart) {
+        if (err) *err = QStringLiteral("no restart-install pending");
+        return false;
+    }
+    QString resolved = stagedPath;
+    if (resolved.isEmpty()) {
+        // A restart lands in a fresh process: nothing is carried over except
+        // the durable state, so recover the staged payload from the persisted
+        // release instead of trusting a caller that is gone.
+        if (!m_haveRelease) {
+            if (err) *err = QStringLiteral("no pending release survived the restart");
+            return false;
+        }
+        resolved = QDir(m_stagingDir).filePath(m_release.targetName);
+        if (!QFile::exists(resolved)) {
+            if (err) *err = QStringLiteral("staged payload is gone after the restart");
+            return false;
+        }
+    }
+    // The release in hand came back from a mutable state file, whatever handed
+    // it to us. Re-run TUF authentication against the current metadata before
+    // anything is replaced, so neither a tampered state file nor a caller that
+    // supplies its own staged path can authorize an install the authenticated
+    // repository no longer backs.
+    if (!reAuthenticatePendingRelease(err))
+        return false;
+    // installUpdate re-checks the live safety state (canInstall), the
+    // running-application guard, install-dir containment, the authenticated
+    // release, staged-payload verification, and the verified backup before it
+    // replaces anything — so this hook adds no new replacement path.
+    return installUpdate(resolved, exePath, state, err);
+}
+
+bool UpdateManager::reAuthenticatePendingRelease(QString *err)
+{
+    if (!m_haveRelease) {
+        if (err) *err = QStringLiteral("no pending release to re-authenticate");
+        return false;
+    }
+    QStringList args = {QStringLiteral("verify-target")};
+    args << baseArgs();
+    args << QStringLiteral("--product") << m_release.product
+         << QStringLiteral("--channel") << m_release.channel
+         << QStringLiteral("--platform") << m_release.platform
+         << QStringLiteral("--package") << m_release.package
+         << QStringLiteral("--version") << m_release.versionString
+         << QStringLiteral("--target-name") << m_release.targetName
+         << QStringLiteral("--sha256") << m_release.sha256
+         << QStringLiteral("--length") << QString::number(m_release.length);
+    QJsonObject obj;
+    if (!runVerifier(args, &obj, err))
+        return false;
+    if (!obj.value(QStringLiteral("authenticated")).toBool(false)) {
+        if (err) *err = QStringLiteral("pending release is no longer authenticated");
+        return false;
+    }
     return true;
 }
 
