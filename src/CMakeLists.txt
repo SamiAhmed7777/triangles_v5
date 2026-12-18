@@ -516,6 +516,8 @@ if(BUILD_QT)
         qt/sendmessagesdialog.cpp
         qt/sendmessagesentry.cpp
         qt/qvalidatedtextedit.cpp
+        update/updatepolicy.cpp
+        update/updateclient.cpp
         qt/plugins/mrichtexteditor/mrichtextedit.cpp
     )
 
@@ -575,6 +577,7 @@ if(BUILD_QT)
 
     target_include_directories(triangles-qt PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/qt"
+        "${CMAKE_CURRENT_SOURCE_DIR}/update"
         "${CMAKE_CURRENT_SOURCE_DIR}/qt/plugins/mrichtexteditor"
         "${CMAKE_CURRENT_BINARY_DIR}"
     )

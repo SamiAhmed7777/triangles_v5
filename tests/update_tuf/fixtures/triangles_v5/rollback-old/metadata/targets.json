@@ -1,0 +1,58 @@
+{
+ "signatures": [
+  {
+   "keyid": "c11cfe3a66d1e2e97499322a9a44b7332d41aa90e2f4a7ae5002dd3dd9f9aeff",
+   "sig": "cd4152d2f977c37e98b186cc46d1ce9bb40ab06d782e04316388fd10ec6cfd077bc5151d8af9a23aedbd9d025b08086c4f45b915e6680d4a81d00f9113c21c0e"
+  }
+ ],
+ "signed": {
+  "_type": "targets",
+  "expires": "2099-01-01T00:00:00Z",
+  "spec_version": "1.0.31",
+  "targets": {
+   "triangles_v5-6.2.6.8-linux-x64-package.bin": {
+    "custom": {
+     "channel": "stable",
+     "package": "package",
+     "platform": "linux-x64",
+     "product": "triangles_v5",
+     "schema": 1,
+     "version": "6.2.6.8"
+    },
+    "hashes": {
+     "sha256": "6849d4a134d58dfc1f44e515581ac5cb47438fcaf522fd29d2fdd86affe6a9b4"
+    },
+    "length": 6464
+   },
+   "triangles_v5-6.2.6.8-macos-arm64-package.bin": {
+    "custom": {
+     "channel": "stable",
+     "package": "package",
+     "platform": "macos-arm64",
+     "product": "triangles_v5",
+     "schema": 1,
+     "version": "6.2.6.8"
+    },
+    "hashes": {
+     "sha256": "a34f33ce90760d1390a52223a17a3dfefc4a0d3b49f06eb14b8a2485ec255469"
+    },
+    "length": 6592
+   },
+   "triangles_v5-6.2.6.8-windows-x64-package.bin": {
+    "custom": {
+     "channel": "stable",
+     "package": "package",
+     "platform": "windows-x64",
+     "product": "triangles_v5",
+     "schema": 1,
+     "version": "6.2.6.8"
+    },
+    "hashes": {
+     "sha256": "0206123e0dd03565b5517211667225cf9184de14d38fcbff5d0c94b90f80f6b2"
+    },
+    "length": 6592
+   }
+  },
+  "version": 1
+ }
+}

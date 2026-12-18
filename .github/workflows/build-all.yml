@@ -1149,3 +1149,77 @@ jobs:
             https://api.github.com/repos/SamiAhmed7777/tri-pi/dispatches \
             -d '{"event_type":"new-release","client_payload":{"version":"${{ github.ref_name }}","source_repo":"SamiAhmed7777/triangles_v5"}}'
           echo "Triggered tri-pi repository_dispatch for ${{ github.ref_name }}"
+
+  update-tests-linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build qtbase5-dev
+      - name: Build TUF verifier helper (maintained tough client)
+        # Debug build (no --release): the test suite serves file:// fixture
+        # repositories, which release verifier binaries refuse by design.
+        run: cargo build --manifest-path contrib/tri-update-verifier/Cargo.toml
+      - name: Build updater tests
+        run: |
+          cmake -S tests/update_tuf -B build-upd -G Ninja \
+            -DTRI_UPDATE_VERIFIER="$PWD/contrib/tri-update-verifier/target/debug/tri-update-verifier"
+          cmake --build build-upd
+      - name: Run updater tests
+        env:
+          TRI_UPDATE_VERIFIER: ${{ github.workspace }}/contrib/tri-update-verifier/target/debug/tri-update-verifier
+        run: ctest --test-dir build-upd --output-on-failure
+
+  update-tests-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build TUF verifier helper (maintained tough client)
+        # Debug build (no --release): the test suite serves file:// fixture
+        # repositories, which release verifier binaries refuse by design.
+        run: cargo build --manifest-path contrib/tri-update-verifier/Cargo.toml
+      - uses: msys2/setup-msys2@66cd2cce69caa17b53920067426061ca1de3a884 # v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-qt5-base
+      - name: Build and run updater tests
+        shell: msys2 {0}
+        run: |
+          VERIFIER="$(cygpath -m "$GITHUB_WORKSPACE/contrib/tri-update-verifier/target/debug/tri-update-verifier.exe")"
+          cmake -S tests/update_tuf -B build-upd -G Ninja -DTRI_UPDATE_VERIFIER="$VERIFIER"
+          cmake --build build-upd
+          TRI_UPDATE_VERIFIER="$VERIFIER" ctest --test-dir build-upd --output-on-failure
+
+  update-tests-macos:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install build deps
+        run: brew install cmake ninja qt@5
+      - name: Build TUF verifier helper (maintained tough client)
+        # Debug build (no --release): the test suite serves file:// fixture
+        # repositories, which release verifier binaries refuse by design.
+        run: cargo build --manifest-path contrib/tri-update-verifier/Cargo.toml
+      - name: Build updater tests
+        run: |
+          cmake -S tests/update_tuf -B build-upd -G Ninja \
+            -DCMAKE_PREFIX_PATH=/opt/homebrew/opt/qt@5 \
+            -DTRI_UPDATE_VERIFIER="$PWD/contrib/tri-update-verifier/target/debug/tri-update-verifier"
+          cmake --build build-upd
+      - name: Run updater tests
+        env:
+          TRI_UPDATE_VERIFIER: ${{ github.workspace }}/contrib/tri-update-verifier/target/debug/tri-update-verifier
+        run: ctest --test-dir build-upd --output-on-failure

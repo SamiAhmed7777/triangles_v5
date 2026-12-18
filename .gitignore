@@ -100,3 +100,7 @@ bench-results.csv
 
 # Dev patches
 *.patch
+
+# Authenticated updater test/build outputs
+/contrib/tri-update-verifier/target/
+/build-upd/
