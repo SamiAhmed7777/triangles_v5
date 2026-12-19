@@ -48,6 +48,10 @@
    └─────────────────────┘
 ```
 
+## ENS runtime in desktop packages
+
+Desktop wallet artifacts must include the reviewed ENS runtime under `ens-runtime/` beside the wallet executable. Stage it with `scripts/ci/stage-ens-runtime.sh <sdk-stage-root> <package-dir>`; the script verifies the `build-pins.json` SHA-256 pins and refuses missing or tampered files. The runtime is optional for lookup: without `TRI_ENS_RPC_URL` the ENS panel remains disabled and no lookup is attempted. See `docs/ens-recipient-lookup.md`.
+
 ## Reproducibility — how it works today
 
 The Triangles build is already reproducible for Release builds with the
