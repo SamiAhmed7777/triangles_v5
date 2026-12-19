@@ -1,5 +1,7 @@
 #include "trianglesaddressvalidator.h"
 
+#include "ens_resolver.h"
+
 /* Base58 characters are:
      "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
@@ -54,6 +56,20 @@ QValidator::State TrianglesAddressValidator::validate(QString &input, int &pos) 
     // Allow .onion addresses (base32 lowercase + digits 2-7 + period)
     bool isOnion = input.endsWith(".onion");
 
+    // Allow ENS names (for example alice.eth): the labels are ASCII
+    // letters, digits and hyphens, separated by periods. The SAME
+    // canonical rules the wallet's ENS resolver applies decide whether
+    // the name is well formed - the GUI must not accept something the
+    // daemon would then refuse.
+    bool isEnsName = false;
+    if (input.contains('.') && !isOnion) {
+        const auto canonical = triens::CanonicalName(input.toStdString());
+        isEnsName = canonical.has_value();
+    }
+    // A name that LOOKS like one but is not canonical is still
+    // Intermediate, not Invalid: the operator may still be typing it.
+    const bool looksLikeEnsName = input.contains('.') && !isOnion;
+
     for(int idx=0; idx<input.size(); ++idx)
     {
         int ch = input.at(idx).unicode();
@@ -64,6 +80,22 @@ QValidator::State TrianglesAddressValidator::validate(QString &input, int &pos) 
             if ((ch >= 'a' && ch <= 'z') || (ch >= '2' && ch <= '7') || ch == '.')
             {
                 // Valid onion character
+            }
+            else
+            {
+                state = QValidator::Invalid;
+            }
+        }
+        else if (looksLikeEnsName)
+        {
+            // An ENS name: ASCII letters, digits, hyphens and the label
+            // separator. The CANONICAL check above is what actually
+            // accepts it; this loop only rejects characters that could
+            // never be part of a name.
+            if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                (ch >= '0' && ch <= '9') || ch == '-' || ch == '.')
+            {
+                // Valid name character
             }
             else
             {
@@ -85,6 +117,13 @@ QValidator::State TrianglesAddressValidator::validate(QString &input, int &pos) 
 
     // Empty address is "intermediate" input
     if(input.isEmpty())
+    {
+        state = QValidator::Intermediate;
+    }
+
+    // A name that is not yet canonical is Intermediate: the operator may
+    // still be typing it, and the daemon will do the final check.
+    if (looksLikeEnsName && !isEnsName)
     {
         state = QValidator::Intermediate;
     }

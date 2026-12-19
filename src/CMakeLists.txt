@@ -74,6 +74,9 @@ set(CORE_SOURCES
     rpcnet.cpp
     rpcmining.cpp
     rpcwallet.cpp
+    rpcens.cpp
+    ens_reverse.cpp
+    ens_bridge.cpp
     rpcblockchain.cpp
     rpcrawtransaction.cpp
     rpcsmessage.cpp
@@ -665,10 +668,39 @@ if(BUILD_TESTS)
     list(FILTER TEST_SOURCES EXCLUDE REGEX "snapshotnet_tests\\.cpp$")
     # ENS parser has a standalone main and must not join the Boost suite.
     list(FILTER TEST_SOURCES EXCLUDE REGEX "ens_record_tests_main[.]cpp$")
+    # The shared ENS vectors have a standalone main too, and they need a
+    # compile-time define the Boost suite does not set.
+    list(FILTER TEST_SOURCES EXCLUDE REGEX "ens_vectors_tests_main[.]cpp$")
+    # The bridge tests have a standalone main as well.
+    list(FILTER TEST_SOURCES EXCLUDE REGEX "ens_bridge_tests_main[.]cpp$")
     add_executable(test_ens_record
         "${CMAKE_CURRENT_SOURCE_DIR}/test/ens_record_tests_main.cpp")
     target_include_directories(test_ens_record PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME ens_record_tests COMMAND test_ens_record)
+
+    # The SHARED ENS vectors: the classic validates against the SAME file
+    # tri7 does, so the two implementations cannot drift. A rule enforced
+    # differently on either side fails BOTH suites. The vector file is read
+    # at compile time, so the test cannot pass against a stale copy.
+    # Standalone: no daemon, no wallet, no network.
+    add_executable(test_ens_vectors
+        "${CMAKE_CURRENT_SOURCE_DIR}/test/ens_vectors_tests_main.cpp")
+    target_include_directories(test_ens_vectors PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(test_ens_vectors PRIVATE
+        "TRI_ENS_VECTORS_FILE=\"${CMAKE_CURRENT_SOURCE_DIR}/test/ens-vectors.json\"")
+    # The base58check encoder needs SHA256 and the OpenSSL bignum helpers.
+    # The full triangles_common is NOT linked: it drags in the Tor library,
+    # which this standalone test has no use for.
+    target_link_libraries(test_ens_vectors PRIVATE OpenSSL::Crypto)
+    add_test(NAME ens_vectors_tests COMMAND test_ens_vectors)
+
+    # The bridge's failure modes: a hang, a flood, an early exit and an
+    # unconfigured runtime. Standalone: no daemon, no wallet, no network.
+    add_executable(test_ens_bridge
+        "${CMAKE_CURRENT_SOURCE_DIR}/test/ens_bridge_tests_main.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/ens_bridge.cpp")
+    target_include_directories(test_ens_bridge PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME ens_bridge_tests COMMAND test_ens_bridge)
 
     add_executable(test_triangles
         ${TEST_SOURCES}

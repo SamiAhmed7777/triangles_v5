@@ -58,6 +58,11 @@ blocks/
 *.json
 .*.json
 temp/
+
+# The shared ENS vector file is SOURCE, not a temp file: both wallets
+# validate against it, so it must be tracked. It is force-added below
+# because of the blanket *.json rule above.
+!src/test/ens-vectors.json
 tmp/
 testnet-sync/
 

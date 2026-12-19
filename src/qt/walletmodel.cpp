@@ -1,4 +1,5 @@
 #include "walletmodel.h"
+#include "ens_resolver.h"
 #include "guiconstants.h"
 #include "optionsmodel.h"
 #include "addresstablemodel.h"
@@ -286,6 +287,14 @@ bool WalletModel::validateAddress(const QString &address)
     // Accept V3 .onion addresses (56-char base32 + ".onion" = 62 chars)
     if (sAddr.size() == 62 && sAddr.substr(sAddr.size() - 6) == ".onion")
         return CTorV3Service::ValidateOnionAddress(sAddr);
+
+    // Accept a canonical ENS name (for example alice.eth). The name is
+    // resolved by the DAEMON before the spend, and the GUI shows the
+    // resolved address in the confirmation - so accepting the name here
+    // does not mean the operator sends money to a name they have not
+    // seen resolved.
+    if (triens::LooksLikeAName(sAddr))
+        return triens::CanonicalName(sAddr).has_value();
 
     CTrianglesAddress addressParsed(sAddr);
     return addressParsed.IsValid();

@@ -6,6 +6,10 @@
 #include "wallet.h"
 #include "walletdb.h"
 #include "trianglesrpc.h"
+#include "ens_resolver.h"
+#include "rpcens.h"
+#include "ens_resolver.h"
+#include "rpcens.h"
 #include "init.h"
 #include "base58.h"
 #include "smessage.h"
@@ -359,11 +363,26 @@ Value sendtoaddress(const Array& params, bool fHelp)
 {
     if (fHelp || params.size() < 2 || params.size() > 4)
         throw runtime_error(
-        "sendtoaddress <Trianglesaddress> <amount> [comment] [comment-to]\n"
-            "<amount> is a real and is rounded to the nearest 0.000001"
+        "sendtoaddress <Trianglesaddress or ENS name> <amount> [comment] [comment-to]\n"
+            "<amount> is a real and is rounded to the nearest 0.000001\n"
+            "The recipient may be an ENS name (for example alice.eth); it is resolved\n"
+            "and validated before the spend. When the name is used and no comment is\n"
+            "given, the name is recorded in the transaction comment."
             + HelpRequiringPassphrase());
 
-    CTrianglesAddress address(params[0].get_str());
+    // A NAME is accepted here and resolved before the spend. A base58
+    // Triangles address is used as-is; only a canonical ENS name
+    // triggers a lookup. A name is never resolved implicitly for an
+    // address-shaped string.
+    std::string recipient = params[0].get_str();
+    std::string resolved_name;
+    if (triens::LooksLikeAName(recipient)) {
+        const triens::Candidate candidate = ResolveEnsName(recipient);
+        recipient = candidate.address;
+        resolved_name = candidate.name;
+    }
+
+    CTrianglesAddress address(recipient);
     if (!address.IsValid())
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid Triangles address");
 
@@ -376,6 +395,10 @@ Value sendtoaddress(const Array& params, bool fHelp)
     std::string sNarr;
     if (params.size() > 2 && params[2].type() != null_type && !params[2].get_str().empty()) {
         wtx.mapValue["comment"] = params[2].get_str();
+    } else if (!resolved_name.empty()) {
+        // The spender can see what they paid. When the caller supplied
+        // their own comment, theirs wins.
+        wtx.mapValue["comment"] = resolved_name;
     }
     if (params.size() > 3 && params[3].type() != null_type && !params[3].get_str().empty()) {
         wtx.mapValue["to"]      = params[3].get_str();

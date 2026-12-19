@@ -171,6 +171,16 @@ extern json_spirit::Value setaccount(const json_spirit::Array& params, bool fHel
 extern json_spirit::Value getaccount(const json_spirit::Array& params, bool fHelp);
 extern json_spirit::Value getaddressesbyaccount(const json_spirit::Array& params, bool fHelp);
 extern json_spirit::Value sendtoaddress(const json_spirit::Array& params, bool fHelp);
+
+// The ENS verbs. The same set tri7 exposes, with the same names, the
+// same parameters and the same result shapes
+// (docs/ens-wallet-surface-spec.md §3).
+extern json_spirit::Value resolveens(const json_spirit::Array& params, bool fHelp);
+extern json_spirit::Value getensrecord(const json_spirit::Array& params, bool fHelp);
+extern json_spirit::Value validatename(const json_spirit::Array& params, bool fHelp);
+extern json_spirit::Value lookupens(const json_spirit::Array& params, bool fHelp);
+extern json_spirit::Value setensname(const json_spirit::Array& params, bool fHelp);
+extern json_spirit::Value listensnames(const json_spirit::Array& params, bool fHelp);
 extern json_spirit::Value signmessage(const json_spirit::Array& params, bool fHelp);
 extern json_spirit::Value verifymessage(const json_spirit::Array& params, bool fHelp);
 extern json_spirit::Value getreceivedbyaddress(const json_spirit::Array& params, bool fHelp);
