@@ -28,7 +28,7 @@ struct CAddressBalanceKey {
     CAddressBalanceKey(int type, const uint160& hash) : nType(type), hashBytes(hash) {}
 
     IMPLEMENT_SERIALIZE(
-        READWRITE(nType);
+        READWRITE(this->nType);
         READWRITE(hashBytes);
     )
 };
@@ -49,7 +49,7 @@ struct CAddressUtxoKey {
         : nType(type), hashBytes(hash), txhash(tx), nIndex(idx) {}
 
     IMPLEMENT_SERIALIZE(
-        READWRITE(nType);
+        READWRITE(this->nType);
         READWRITE(hashBytes);
         READWRITE(txhash);
         READWRITE(nIndex);
@@ -89,7 +89,7 @@ struct CAddressTxIdKey {
         : nType(type), hashBytes(hash), nHeight(height), nTxIndex(txidx), txhash(tx) {}
 
     IMPLEMENT_SERIALIZE(
-        READWRITE(nType);
+        READWRITE(this->nType);
         READWRITE(hashBytes);
         READWRITE(nHeight);
         READWRITE(nTxIndex);
