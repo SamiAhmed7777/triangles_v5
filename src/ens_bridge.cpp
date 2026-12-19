@@ -27,6 +27,19 @@
 // PORTABILITY: the POSIX implementation uses fork/exec with pipes and
 // poll(2). Windows has neither fork nor poll: the child is started with
 // CreateProcessA and the pipe is watched with WSAPoll.
+// On Windows we need winsock2.h BEFORE windows.h, otherwise windows.h
+// pulls in the legacy winsock.h with conflicting declarations. Define
+// WIN32_LEAN_AND_MEAN at the very top so any header that includes
+// windows.h (transitively or directly) skips the bloat. This must come
+// before any project header that might pull in windows.h.
+#ifdef WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#endif
+
 #include "ens_bridge.h"
 
 #include "util.h"
@@ -41,16 +54,19 @@
 #include <thread>
 #include <vector>
 
+#ifdef WIN32
+// Windows has no sys/wait.h, sys/types.h or unistd.h in the POSIX sense.
+#else
 #include <signal.h>
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#endif
 
-#ifdef WIN32
+#ifndef WIN32
 // Windows has no poll(2): the equivalent is WSAPoll, which lives in the
-// Winsock header. The pipe handle is a SOCKET there.
-#include <winsock2.h>
-#else
+// Winsock header (included at the TOP of this file, before windows.h).
+// The pipe handle is a SOCKET there.
 #include <poll.h>
 #endif
 
@@ -63,6 +79,27 @@ namespace {
 constexpr size_t kMaxReply = 4096;
 // The whole lookup is bounded, including the retries.
 constexpr int kDeadlineSeconds = 70;
+
+#ifdef WIN32
+
+// Write the request to the child's stdin. A bridge that does not read it
+// gets a broken pipe; that is not fatal on its own - the reply is what
+// matters.
+void WriteRequest(HANDLE pipe, const std::string& request)
+{
+    size_t written = 0;
+    while (written < request.size()) {
+        DWORD n = 0;
+        if (!::WriteFile(pipe, request.data() + written,
+                         static_cast<DWORD>(request.size() - written), &n, nullptr)) {
+            break;
+        }
+        if (n == 0) break;
+        written += static_cast<size_t>(n);
+    }
+}
+
+#else // !WIN32
 
 // Write the request to the child's stdin. A bridge that does not read it
 // gets EPIPE; that is not fatal on its own - the reply is what matters.
@@ -78,6 +115,8 @@ void WriteRequest(int fd, const std::string& request)
         written += static_cast<size_t>(n);
     }
 }
+
+#endif // WIN32
 
 #ifdef WIN32
 
@@ -327,7 +366,7 @@ bool RunBridge(const BridgeConfig& config, const std::string& request, std::stri
     ::CloseHandle(in_read);
     ::CloseHandle(out_write);
 
-    WriteRequest(static_cast<int>(reinterpret_cast<intptr_t>(in_write)), request);
+    WriteRequest(in_write, request);
     ::CloseHandle(in_write);
 
     // Read the reply, BOUNDED in BOTH size and time.
