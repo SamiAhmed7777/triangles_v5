@@ -81,6 +81,21 @@ public:
 #endif
     }
 
+    /// True only when the build explicitly opted into the independently-reviewed
+    /// restart-install gate (the CMake test target defines
+    /// TRIANGLES_UPDATE_RESTART_INSTALL_REVIEWED). Disabled by default: per the
+    /// operator directive and UPDATE-SECURITY.md, unattended installation stays
+    /// off until signing, platform packaging and clean-shutdown behavior are
+    /// independently reviewed and validated. Production builds never define it.
+    static constexpr bool allowRestartInstall()
+    {
+#if defined(TRIANGLES_UPDATE_RESTART_INSTALL_REVIEWED)
+        return true;
+#else
+        return false;
+#endif
+    }
+
     /// True when metadata/targets URLs satisfy the build's transport policy:
     /// https always; file: only when allowInsecure (explicit insecure-testing opt-in).
     static bool repositorySchemeAllowed(const QString &metadataUrl, const QString &targetsUrl,
@@ -91,6 +106,11 @@ public:
     QString highWater() const { return m_highWater; }
     bool stateCorrupt() const { return m_corrupt; }
     bool backgroundDownload() const { return m_background; }
+    bool installOnRestartEnabled() const { return m_installOnRestart; }
+    /// True when an authenticated release is ready to install. Persisted
+    /// (and revalidated on load), so it survives a real process restart.
+    bool hasPendingRelease() const { return m_haveRelease; }
+    Release pendingRelease() const { return m_release; }
     bool isDownloading() const { return m_proc != nullptr; }
 
     bool loadState(QString *err = nullptr);
@@ -118,6 +138,20 @@ public:
     bool rollback(const QString &exePath, const SafetyStateProvider &state,
                   QString *err = nullptr);
 
+    /// Startup hook for the opt-in restart-install mode. Installs the staged
+    /// payload only when ALL of the following hold, else fails closed:
+    ///   - the build opted into the reviewed gate (allowRestartInstall()),
+    ///   - the persisted install_on_restart preference is enabled,
+    ///   - an authenticated release is ready (hasPendingRelease()),
+    ///   - installUpdate's live safety-state and replacement guards pass.
+    /// The pending release is durable state: checkForUpdates() persists it and
+    /// loadState() revalidates it, so a genuine process restart can finish the
+    /// install instead of losing the authenticated release to memory.
+    /// Disabled-by-default: production builds never define the gate, so this
+    /// returns false with a clear reason and touches nothing.
+    bool applyPendingRestartInstall(const QString &stagedPath, const QString &exePath,
+                                    const SafetyStateProvider &state, QString *err = nullptr);
+
 signals:
     void downloadProgress(quint64 received, quint64 total);
     void downloadFinished(bool ok, const QString &pathOrError);
@@ -127,10 +161,22 @@ private:
                      const std::function<void(quint64, quint64)> &progress = {});
     bool verifyStagedFile(const QString &path, const Release &rel, QString *err) const;
     bool writeStateDurable(const QJsonObject &obj, QString *err);
+    /// Durable form of an authenticated release (persisted next to the
+    /// high-water mark so a restart can finish the install).
+    static QJsonObject releaseToJson(const Release &rel);
+    /// Revalidates persisted release metadata field by field; any mismatch or
+    /// missing field fails closed rather than trusting the file.
+    static bool releaseFromJson(const QJsonObject &obj, Release *out, QString *err);
     QString effectiveHighWater() const;
     QString verifierPath() const;
     QStringList baseArgs() const;
     bool requireReadyForStaging(const Release &rel, QString *err) const;
+    /// Re-authenticates the persisted release against the CURRENT TUF metadata
+    /// before a restart install touches anything. The persisted release came
+    /// from a mutable state file; without this check a modified state file plus
+    /// a staged payload could authorize an install the metadata no longer
+    /// backs.
+    bool reAuthenticatePendingRelease(QString *err);
 
     Config m_cfg;
     QString m_statePath;
@@ -140,6 +186,7 @@ private:
     QString m_skipped;
     quint64 m_lastCheck = 0;
     bool m_background = false;
+    bool m_installOnRestart = false;
     bool m_corrupt = false;
     Release m_release;
     bool m_haveRelease = false;

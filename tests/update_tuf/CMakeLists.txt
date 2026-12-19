@@ -44,6 +44,33 @@ target_link_libraries(tri_update_release_gating_tests PRIVATE Qt5::Core)
 # explicit insecure-testing opt-in; the policy must remain production-strict.
 target_compile_definitions(tri_update_release_gating_tests PRIVATE QT_DEBUG)
 
+# Restart-install gate target: shares the updater sources but defines the
+# independently-reviewed restart-install gate, so allowRestartInstall() is true
+# here. The main suite and production builds leave it undefined, proving the
+# feature stays disabled until the gate is explicitly opted into.
+add_executable(tri_update_restart_install_tests
+    test_restart_install.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update/updatepolicy.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update/updateclient.cpp
+)
+target_include_directories(tri_update_restart_install_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update)
+target_link_libraries(tri_update_restart_install_tests PRIVATE Qt5::Core)
+target_compile_definitions(tri_update_restart_install_tests PRIVATE
+    TRIANGLES_UPDATE_INSECURE_TESTING
+    TRIANGLES_UPDATE_RESTART_INSTALL_REVIEWED)
+if(TRI_UPDATE_VERIFIER)
+    target_compile_definitions(tri_update_restart_install_tests PRIVATE
+        TRI_DEFAULT_VERIFIER="${TRI_UPDATE_VERIFIER}")
+else()
+    target_compile_definitions(tri_update_restart_install_tests PRIVATE
+        TRI_DEFAULT_VERIFIER="tri-update-verifier")
+endif()
+target_compile_definitions(tri_update_restart_install_tests PRIVATE
+    TRI_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/triangles_v5"
+)
+
 enable_testing()
 add_test(NAME tri_update_tests COMMAND tri_update_tests)
 add_test(NAME tri_update_release_gating_tests COMMAND tri_update_release_gating_tests)
+add_test(NAME tri_update_restart_install_tests COMMAND tri_update_restart_install_tests)

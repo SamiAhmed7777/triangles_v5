@@ -517,6 +517,38 @@ static void testStateAndGuards()
         CHECK(mgr2.loadState());
         CHECK(mgr2.backgroundDownload());
     }
+    // Gate-off build: the restart-install hook fails closed, and a stale
+    // install_on_restart=true in durable state is clamped to false. The
+    // compiled gate — never the persisted value — is the sole authority.
+    {
+        QTemporaryDir tmp;
+        {
+            UpdateManager mgr(fixtureConfig(tmp.path(), QStringLiteral("valid")));
+            QString err;
+            CHECK(!UpdateManager::allowRestartInstall());
+            CHECK(!mgr.applyPendingRestartInstall(QString(), QString(), safetyState(), &err));
+            CHECK_MSG(err.contains(QStringLiteral("reviewed")), err);
+            CHECK(!mgr.installOnRestartEnabled());
+        }
+        // A stale true written by a gate-on build must not survive a reload on
+        // this gate-off build, and re-saving persists false.
+        QTemporaryDir tmp2;
+        QDir().mkpath(tmp2.path() + "/updates");
+        UpdateManager stale(fixtureConfig(tmp2.path(), QStringLiteral("valid")));
+        const QByteArray staleState = QByteArrayLiteral(
+            R"({"product":"triangles_v5","highest_verified_version":"","skipped_version":"",)"
+            R"("last_check_epoch":0,"background_download":false,"install_on_restart":true})");
+        writeAll(stale.statePath(), staleState);
+        QString err;
+        CHECK(stale.loadState(&err));
+        CHECK(!stale.installOnRestartEnabled());
+        CHECK(stale.saveState(&err));
+        const QJsonDocument saved = QJsonDocument::fromJson(readAll(stale.statePath()));
+        CHECK(saved.isObject());
+        const QJsonValue iv = saved.object().value(QStringLiteral("install_on_restart"));
+        CHECK(iv.isBool());
+        CHECK(!iv.toBool(false));
+    }
     // A skipped release is hidden and cannot be staged until explicitly cleared.
     {
         QTemporaryDir tmp;

@@ -10,6 +10,8 @@
 //!       --datastore D --platform P --package K --installed V --high-water V
 //!   tri-update-verifier download ... --target-name N --version V --length N
 //!       --sha256 H --staging DIR
+//!   tri-update-verifier verify-target ... --target-name N --version V
+//!       --sha256 H --length L   (re-authenticate a persisted release, no download)
 //!
 //! All output is one JSON object on stdout; errors exit non-zero with
 //! {"ok":false,"error":"..."}. Progress is emitted on stderr as
@@ -389,16 +391,79 @@ fn cmd_download(f: &HashMap<String, String>) -> Value {
     })
 }
 
+fn cmd_verify_target(f: &HashMap<String, String>) -> Value {
+    let product = need(f, "product");
+    let channel = need(f, "channel");
+    let platform = need(f, "platform");
+    let package = need(f, "package");
+    let version = need(f, "version");
+    let target_name = need(f, "target-name");
+    let sha256 = need(f, "sha256").to_ascii_lowercase();
+    let length = match need(f, "length").parse::<u64>() {
+        Ok(v) => v,
+        Err(_) => fail("invalid --length"),
+    };
+    // Same bounds cmd_download enforces: a persisted length of 0 or beyond the
+    // size cap cannot authorize a replacement.
+    if length == 0 || length > MAX_TARGET_BYTES {
+        fail("invalid --length");
+    }
+    // Same unsafe-target-name check cmd_download enforces. The caller
+    // (releaseFromJson) validates the name too, but the verifier is the
+    // component that decides whether a release is still authenticated, so it
+    // must not accept a name that could escape a staging directory.
+    if target_name.is_empty()
+        || target_name.contains('/')
+        || target_name.contains('\\')
+        || target_name.contains("..")
+    {
+        fail("unsafe target name");
+    }
+    let repo = match load_repository(f) {
+        Ok(r) => r,
+        Err(e) => fail(&e),
+    };
+    let name = match TargetName::new(target_name) {
+        Ok(n) => n,
+        Err(e) => fail(&format!("target name: {e}")),
+    };
+    let entry = match repo.targets().signed.find_target(&name, false) {
+        Ok(t) => t,
+        Err(_) => fail("authenticated target is missing from the current metadata"),
+    };
+    let custom = match parse_custom(&entry.custom) {
+        Ok(c) => c,
+        Err(e) => fail(&e),
+    };
+    if custom.product != product
+        || custom.channel != channel
+        || custom.platform != platform
+        || custom.package != package
+        || custom.version != version
+    {
+        fail("authenticated target metadata no longer matches the persisted release");
+    }
+    if entry.length != length {
+        fail("authenticated target length no longer matches the persisted release");
+    }
+    let digest = target_sha256(entry);
+    if digest != sha256 {
+        fail("authenticated target digest no longer matches the persisted release");
+    }
+    json!({"ok": true, "authenticated": true})
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
-        fail("usage: tri-update-verifier <check|download> [--flag value ...]");
+        fail("usage: tri-update-verifier <check|download|verify-target> [--flag value ...]");
     }
     let cmd = args[0].as_str();
     let flags = parse_flags(&args[1..]);
     let out = match cmd {
         "check" => cmd_check(&flags),
         "download" => cmd_download(&flags),
+        "verify-target" => cmd_verify_target(&flags),
         _ => fail(&format!("unknown command: {cmd}")),
     };
     println!("{}", serde_json::to_string(&out).unwrap());

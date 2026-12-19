@@ -9,6 +9,14 @@
 
 namespace update {
 
+/// Upper bound for a single update payload, in bytes.
+///
+/// This is the SAME bound the native `tri-update-verifier` helper enforces on
+/// `--length` (MAX_TARGET_BYTES there) and the same bound the Rust twin
+/// (tri7, MAX_TARGET_BYTES) applies. It is declared once here so the client
+/// and the policy code cannot drift apart.
+constexpr quint64 kMaxTargetBytes = (quint64)512 * 1024 * 1024;
+
 struct Version {
     QVector<quint64> parts;
     QString canonical() const;
