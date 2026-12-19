@@ -4669,6 +4669,10 @@ bool FastImportBlockFile()
 
                 int64_t nBlockValueIn = 0;
                 int64_t nBlockValueOut = 0;
+                // Rebuild the optional derived address index on the same active
+                // chain, in the same batches as the general UTXO set.
+                std::map<std::pair<int, uint160>, int64_t> addressDeltas;
+                int addressTxIndex = 0;
                 unsigned int nTxPos2 = pindex->nBlockPos + ::GetSerializeSize(CBlock(), SER_DISK, CLIENT_VERSION)
                                     - (2 * GetSizeOfCompactSize(0)) + GetSizeOfCompactSize(blockMain.vtx.size());
                 for (const CTransaction& tx : blockMain.vtx)
@@ -4697,6 +4701,20 @@ bool FastImportBlockFile()
                                              pindex->nHeight);
                             }
                             nBlockValueIn += uprev.nValue;
+                            if (fAddressIndex && uprev.nValue != 0)
+                            {
+                                int type;
+                                uint160 address;
+                                if (GetAddressFromScript(uprev.scriptPubKey, type, address))
+                                {
+                                    if (!txdb.EraseAddressUtxo(type, address, txin.prevout.hash, txin.prevout.n))
+                                    {
+                                        txdb.TxnAbort();
+                                        return error("FastImportBlockFile: address UTXO erase failed at height %d", pindex->nHeight);
+                                    }
+                                    addressDeltas[std::make_pair(type, address)] -= uprev.nValue;
+                                }
+                            }
                             if (!txdb.EraseUtxo(txin.prevout.hash, txin.prevout.n))
                             {
                                 txdb.TxnAbort();
@@ -4722,6 +4740,46 @@ bool FastImportBlockFile()
                             return error("FastImportBlockFile: failed to write UTXO %s:%u",
                                          hashTx.ToString().c_str(), k);
                         }
+                        if (fAddressIndex && tx.vout[k].nValue != 0 && !utxo.scriptPubKey.empty())
+                        {
+                            int type;
+                            uint160 address;
+                            if (GetAddressFromScript(utxo.scriptPubKey, type, address))
+                            {
+                                if (!txdb.WriteAddressUtxo(type, address, hashTx, k,
+                                                          utxo.nValue, pindex->nHeight, utxo.scriptPubKey) ||
+                                    !txdb.WriteAddressTxId(type, address, pindex->nHeight,
+                                                           addressTxIndex, hashTx))
+                                {
+                                    txdb.TxnAbort();
+                                    return error("FastImportBlockFile: address index write failed at height %d", pindex->nHeight);
+                                }
+                                addressDeltas[std::make_pair(type, address)] += utxo.nValue;
+                            }
+                        }
+                    }
+                    ++addressTxIndex;
+                }
+                if (fAddressIndex)
+                {
+                    for (const auto& delta : addressDeltas)
+                    {
+                        if (delta.second == 0)
+                            continue;
+                        int64_t balance = 0;
+                        // Missing balance is normal for a newly indexed address.
+                        txdb.ReadAddressBalance(delta.first.first, delta.first.second, balance);
+                        if (!txdb.WriteAddressBalance(delta.first.first, delta.first.second,
+                                                      balance + delta.second))
+                        {
+                            txdb.TxnAbort();
+                            return error("FastImportBlockFile: address balance write failed at height %d", pindex->nHeight);
+                        }
+                    }
+                    if (!UpdateAddressIndexSyncState(txdb, pindex))
+                    {
+                        txdb.TxnAbort();
+                        return error("FastImportBlockFile: address index metadata write failed at height %d", pindex->nHeight);
                     }
                 }
 
