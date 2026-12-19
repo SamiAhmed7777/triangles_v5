@@ -6,6 +6,7 @@
 
 #include "util.h"
 #include "onionseed.h"
+#include "protocol.h"
 #include "tor/onion_v3.h"
 
 #include <openssl/evp.h>
@@ -108,6 +109,16 @@ size_t CountOnionSeeds() {
 } // anonymous namespace
 
 BOOST_AUTO_TEST_SUITE(onion_v3_tests)
+
+BOOST_AUTO_TEST_CASE(onion_recipient_request_fits_wire_header)
+{
+    const CMessageHeader header(ONION_WALLET_ADDRESS_REQUEST, 0);
+    BOOST_CHECK_EQUAL(header.GetCommand(), ONION_WALLET_ADDRESS_REQUEST);
+    BOOST_CHECK_EQUAL(header.GetCommand().size(), static_cast<size_t>(CMessageHeader::COMMAND_SIZE));
+    const CMessageHeader historical("getwalletaddr", 0);
+    BOOST_CHECK_EQUAL(historical.GetCommand(), ONION_WALLET_ADDRESS_REQUEST);
+    BOOST_CHECK(header.IsValid());
+}
 
 BOOST_AUTO_TEST_CASE(onion_v3_valid_known_seeds)
 {
