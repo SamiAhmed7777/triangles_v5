@@ -155,6 +155,12 @@ QWidget *SendCoinsEntry::setupTabChain(QWidget *prev)
     return ui->payAmount->setupTabChain(ui->narration);
 }
 
+void SendCoinsEntry::setPayToAddress(const QString &address)
+{
+    ui->payTo->setText(address);
+    ui->payAmount->setFocus();
+}
+
 void SendCoinsEntry::setValue(const SendCoinsRecipient &value)
 {
     ui->payTo->setText(value.address);
