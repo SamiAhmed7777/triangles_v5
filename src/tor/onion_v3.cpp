@@ -29,6 +29,7 @@
 #include "../walletdb.h"
 #include "../main.h"
 #include "../init.h"
+#include "../onion_payment.h"
 #include "../crypter.h"
 
 #include <openssl/evp.h>
@@ -2317,7 +2318,7 @@ bool CTorV3Manager::LookupCachedOnionAddress(const std::string& onion, std::stri
 void CTorV3Manager::RequestWalletAddress(CNode* pnode)
 {
     if (pnode)
-        pnode->PushMessage("getwalletaddr");
+        pnode->PushMessage(ONION_WALLET_ADDRESS_REQUEST);
 }
 
 void CTorV3Manager::HandleWalletAddrResponse(CNode* pfrom, const std::string& triAddr,
@@ -2325,7 +2326,7 @@ void CTorV3Manager::HandleWalletAddrResponse(CNode* pfrom, const std::string& tr
 {
     // Extract the peer's onion address from the connection
     std::string peerOnion = pfrom->addr.ToStringIP();
-    if (peerOnion.find(".onion") == std::string::npos)
+    if (pfrom->fInbound || !CTorV3Service::ValidateOnionAddress(peerOnion))
     {
         printf("walletaddr: peer %s is not an onion address, ignoring\n", peerOnion.c_str());
         return;
@@ -2411,7 +2412,9 @@ bool CTorV3Manager::ResolveOnionAddress(const std::string& onion, std::string& t
         LOCK(cs_vNodes);
         for (CNode* pn : vNodes)
         {
-            if (pn->addr.ToStringIP().find(onionHost) != std::string::npos)
+            if (onionpayment::IsExactOutboundOnionPeer(
+                    pn->fInbound, pn->addr.ToStringIP(), onionHost,
+                    CTorV3Service::ValidateOnionAddress(onionHost)))
             {
                 pnode = pn;
                 break;

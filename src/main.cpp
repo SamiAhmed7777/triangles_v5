@@ -10,6 +10,7 @@
 #include "txdb.h"
 #include "net.h"
 #include "init.h"
+#include "onion_payment.h"
 #include "ui_interface.h"
 #include "kernel.h"
 #include "smessage.h"
@@ -5854,11 +5855,19 @@ bool static ProcessMessage(CNode* pfrom, string strCommand, CDataStream& vRecv)
     }
 
 
-    else if (strCommand == "getwalletaddr")
+    else if (strCommand == ONION_WALLET_ADDRESS_REQUEST)
     {
-        // Peer is requesting our TRI receiving address for onion resolution.
-        // Respond with address + signature proving ownership.
-        if (!pwalletMain)
+        // Only advertise an explicitly selected existing address. Do not
+        // expose an arbitrary wallet address or allocate keys on peer request.
+        if (!pwalletMain || fTestNet)
+            return true;
+        std::string strAddr;
+        if (!onionpayment::ParseConfiguredAddress(
+                GetArg(std::string_view{"-onionpaymentaddress"}, std::string_view{""}), fTestNet, &strAddr))
+            return true;
+        CTrianglesAddress addr(strAddr);
+        CKeyID keyID;
+        if (!addr.GetKeyID(keyID))
             return true;
 
         // Get our onion address to sign
@@ -5870,20 +5879,10 @@ bool static ProcessMessage(CNode* pfrom, string strCommand, CDataStream& vRecv)
             if (torEmbed)
                 ourOnion = torEmbed->GetOnionAddress();
         }
-        if (ourOnion.empty())
-            return true; // Can't prove identity without onion address
+        if (!CTorV3Service::ValidateOnionAddress(ourOnion))
+            return true; // No valid local onion identity.
 
-        // Get the default receiving address
-        CPubKey pubKey;
-        if (!pwalletMain->GetKeyFromPool(pubKey, true))
-            return true;
-
-        CTrianglesAddress addr(pubKey.GetID());
-        std::string strAddr = addr.ToString();
-
-        // Sign our onion address with the wallet key
-        CKeyID keyID;
-        addr.GetKeyID(keyID);
+        // Only the configured wallet-owned key can sign the public response.
         CKey key;
         if (!pwalletMain->GetKey(keyID, key))
             return true;

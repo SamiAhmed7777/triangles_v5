@@ -1,0 +1,9 @@
+# Onion payment recipient wire compatibility
+
+The existing message header has a 12-byte command field. The legacy source used a 13-character request token, which the sender truncated and the receiver never recognized. Both sides now use the existing on-wire spelling getwalletadd; walletaddr remains unchanged. No header, network magic or consensus format is changed.
+
+Receiving address advertisement is disabled by default. A recipient operator may explicitly configure onionpaymentaddress=<existing wallet-owned mainnet P2PKH address> in the wallet configuration. This address is **public to requesting peers** and may be linked to the local onion identity. Never configure an address you wish to keep private. No keypool address is allocated on request, testnet is excluded, and a missing/unavailable key or invalid hostname/address produces no response. The wallet must already have an active Tor service. No automatic send is performed.
+
+A sender must use an authenticated outbound Tor connection to the exact requested v3 host and verify the compact signature and full literal address before user confirmation. The classic sender's matching logic now excludes inbound connections and substring matches. Unmodified recipients that do not recognize the wire command remain unavailable.
+
+Independent test gates: run the onion_v3_tests suite, full classic wallet tests, and two isolated synthetic wallet/transport fixtures. Confirm disabled-default behavior, configured wallet-owned address only, locked wallet refusal, no keypool consumption, malformed/incorrect addresses, testnet refusal, exact outbound peer matching, and compatibility with TRI7. The response is a public receiving address, not an authentication token or an authorization to spend. Verification used synthetic keys and a disposable local transport only; no real network, wallet funds, or production service was used.
