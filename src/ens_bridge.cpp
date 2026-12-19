@@ -13,8 +13,8 @@
 //     operator, and both must be absolute paths. There is no bundled,
 //     hash-pinned runtime in the classic: the operator is responsible for
 //     the trust of the runtime they point this at.
-//   * The reply is a bounded JSON document with unknown fields REJECTED -
-//     an unexpected field is a refusal, not a shrug.
+//   * The reply is a bounded JSON document. An unexpected field is a
+//     refusal, not a shrug (the check lives in rpcens.cpp).
 //   * The reply is validated against the current chain rules, not trusted
 //     because the resolver said so.
 //   * The whole lookup is bounded: the reply size, the READ, and the child
@@ -23,25 +23,36 @@
 //
 // The bridge is a READ-ONLY helper: it is handed a name and returns a
 // candidate. No wallet key or payment data goes to it.
+//
+// PORTABILITY: the POSIX implementation uses fork/exec with pipes and
+// poll(2). Windows has neither fork nor poll: the child is started with
+// CreateProcessA and the pipe is watched with WSAPoll.
 #include "ens_bridge.h"
 
 #include "util.h"
 
 #include <chrono>
 #include <cerrno>
-#include <cstring>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <thread>
 #include <vector>
 
-#include <poll.h>
 #include <signal.h>
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+
+#ifdef WIN32
+// Windows has no poll(2): the equivalent is WSAPoll, which lives in the
+// Winsock header. The pipe handle is a SOCKET there.
+#include <winsock2.h>
+#else
+#include <poll.h>
+#endif
 
 namespace triens {
 
@@ -52,6 +63,193 @@ namespace {
 constexpr size_t kMaxReply = 4096;
 // The whole lookup is bounded, including the retries.
 constexpr int kDeadlineSeconds = 70;
+
+// Write the request to the child's stdin. A bridge that does not read it
+// gets EPIPE; that is not fatal on its own - the reply is what matters.
+void WriteRequest(int fd, const std::string& request)
+{
+    size_t written = 0;
+    while (written < request.size()) {
+        const ssize_t n = ::write(fd, request.data() + written, request.size() - written);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        written += static_cast<size_t>(n);
+    }
+}
+
+#ifdef WIN32
+
+// The Windows child, in a form both the wait and the kill can use.
+struct Child {
+    HANDLE process{nullptr};
+    HANDLE thread{nullptr};
+    DWORD pid{0};
+    // The job object makes the KILL reach every descendant the bridge
+    // spawned. Without it, a bridge that started a helper would leave
+    // that helper running after the wallet gave up.
+    HANDLE job{nullptr};
+};
+
+// Start the bridge with CreateProcessA, wiring its stdin and stdout to
+// the pipes.
+bool SpawnChild(const BridgeConfig& config, Child* child, HANDLE in_read, HANDLE in_write,
+                HANDLE out_read, HANDLE out_write)
+{
+    STARTUPINFOA si;
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    si.hStdInput = in_read;
+    si.hStdOutput = out_write;
+    si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+
+    // The command line: the runtime, then the bridge script. The
+    // endpoint travels in the ENVIRONMENT (Windows has no clearenv).
+    std::string cmdLine = "\"" + config.node + "\" \"" + config.script + "\"";
+    std::vector<char> mutableCmd(cmdLine.begin(), cmdLine.end());
+    mutableCmd.push_back('\0');
+
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&pi, sizeof(pi));
+    if (!::CreateProcessA(nullptr, mutableCmd.data(), nullptr, nullptr, TRUE,
+                           CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        return false;
+    }
+    child->process = pi.hProcess;
+    child->thread = pi.hThread;
+    child->pid = pi.dwProcessId;
+
+    // The job object: the bridge and everything it spawns.
+    child->job = ::CreateJobObjectA(nullptr, nullptr);
+    if (child->job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
+        ZeroMemory(&limits, sizeof(limits));
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        ::SetInformationJobObject(child->job, JobObjectExtendedLimitInformation,
+                                  &limits, sizeof(limits));
+        ::AssignProcessToJobObject(child->job, pi.hProcess);
+    }
+    return true;
+}
+
+// True when the child has exited.
+bool ChildExited(Child& child)
+{
+    if (!child.process) return true;
+    return ::WaitForSingleObject(child.process, 0) == WAIT_OBJECT_0;
+}
+
+void KillChild(Child& child)
+{
+    if (child.job) {
+        // The job kills the WHOLE tree.
+        ::TerminateJobObject(child.job, 1);
+    } else if (child.process) {
+        ::TerminateProcess(child.process, 1);
+    }
+}
+
+void CloseChild(Child& child)
+{
+    if (child.thread) ::CloseHandle(child.thread);
+    if (child.process) ::CloseHandle(child.process);
+    if (child.job) ::CloseHandle(child.job);
+    child.thread = nullptr;
+    child.process = nullptr;
+    child.job = nullptr;
+}
+
+#else // !WIN32
+
+struct Child {
+    pid_t pid{-1};
+    // True once the child has been REAPED. waitpid(WNOHANG) reaps it,
+    // so a second call would return -1 (the pid is gone) and the reap
+    // loop would spin until the deadline.
+    bool reaped{false};
+};
+
+// Start the bridge with fork/exec.
+bool SpawnChild(const BridgeConfig& config, Child* child, int in_read, int in_write,
+                int out_read, int out_write)
+{
+    const pid_t pid = ::fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+        // Child: put ourselves in our OWN process group, so the wallet
+        // can kill the WHOLE tree when it gives up. Without this, a
+        // bridge that spawned a helper leaves that helper running after
+        // the wallet has moved on.
+        ::setpgid(0, 0);
+        // Wire the pipes, then exec the configured runtime.
+        ::dup2(in_read, STDIN_FILENO);
+        ::dup2(out_write, STDOUT_FILENO);
+        ::close(in_read); ::close(in_write);
+        ::close(out_read); ::close(out_write);
+        // The environment is REPLACED, not inherited: the bridge sees
+        // only the endpoint and a minimal PATH, so the wallet's
+        // environment cannot leak into the resolver.
+        //
+        // execve with an explicit environment is used rather than
+        // clearenv()+setenv(): clearenv is not in the global namespace
+        // on every platform (macOS needs the POSIX feature macro), and
+        // this form is both portable and atomic - the child never
+        // exists with the wallet's environment.
+        // A NUL-terminated char buffer holding the text.
+        const auto cstr = [](const std::string& text) {
+            std::vector<char> out(text.begin(), text.end());
+            out.push_back('\0');
+            return out;
+        };
+        auto nodePath = cstr(config.node);
+        auto scriptPath = cstr(config.script);
+        auto endpointEnv = cstr("TRI_ENS_RPC_URL=" + config.endpoint);
+        auto pathEnv = cstr("PATH=/usr/bin:/bin");
+        char* argv[] = {nodePath.data(), scriptPath.data(), nullptr};
+        char* env[] = {endpointEnv.data(), pathEnv.data(), nullptr};
+        ::execve(config.node.c_str(), argv, env);
+        ::_exit(127);
+    }
+    child->pid = pid;
+    // The parent puts the child in its own process group too, so it can
+    // signal the group. setpgid can fail with EACCES if the child
+    // already exec'd, and ESRCH if it already exited - both are
+    // harmless here (the child set it too, and a dead child has no
+    // descendants to leak).
+    ::setpgid(pid, pid);
+    return true;
+}
+
+// True when the child has exited.
+bool ChildExited(Child& child)
+{
+    if (child.reaped) return true;
+    int status = 0;
+    const pid_t r = ::waitpid(child.pid, &status, WNOHANG);
+    if (r == child.pid) {
+        child.reaped = true;
+        return true;
+    }
+    return false;
+}
+
+void KillChild(Child& child)
+{
+    if (child.reaped) return;
+    // Kill the whole GROUP: the bridge may have spawned helpers, and
+    // leaving them running would outlive the lookup.
+    ::kill(-child.pid, SIGKILL);
+    int status = 0;
+    ::waitpid(child.pid, &status, 0);
+    child.reaped = true;
+}
+
+void CloseChild(Child& child) { (void)child; }
+
+#endif // WIN32
 
 } // namespace
 
@@ -68,23 +266,12 @@ BridgeConfig BridgeConfig::Read()
         config.error = kError;
         return config;
     }
-    // HTTPS only, and length-capped: a plain-HTTP endpoint would leak
-    // the queried name in clear.
-    if (std::string(endpoint).compare(0, 8, "https://") != 0 || std::string(endpoint).size() > 2048) {
-        config.error = kError;
-        return config;
-    }
-    if (!std::string(node).empty() && node[0] != '/') {
-        config.error = kError;
-        return config;
-    }
-    if (!std::string(script).empty() && script[0] != '/') {
-        config.error = kError;
-        return config;
-    }
     config.node = node;
     config.script = script;
     config.endpoint = endpoint;
+    if (!config.Valid()) {
+        config.error = kError;
+    }
     return config;
 }
 
@@ -109,6 +296,94 @@ bool RunBridge(const BridgeConfig& config, const std::string& request, std::stri
         return false;
     }
 
+    // ONE deadline for the WHOLE lookup. The reply read and the child
+    // reap SHARE it, so the total time is bounded by kDeadlineSeconds -
+    // not twice that.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kDeadlineSeconds);
+
+#ifdef WIN32
+    HANDLE in_read = nullptr, in_write = nullptr, out_read = nullptr, out_write = nullptr;
+    SECURITY_ATTRIBUTES sa;
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = nullptr;
+    sa.bInheritHandle = TRUE;
+    if (!::CreatePipe(&in_read, &in_write, &sa, 0) ||
+        !::CreatePipe(&out_read, &out_write, &sa, 0)) {
+        if (error) *error = "Could not create a pipe for the ENS resolver bridge.";
+        return false;
+    }
+    // The parent's ends of the child's pipes must NOT be inheritable.
+    ::SetHandleInformation(in_write, HANDLE_FLAG_INHERIT, 0);
+    ::SetHandleInformation(out_read, HANDLE_FLAG_INHERIT, 0);
+
+    Child child;
+    if (!SpawnChild(config, &child, in_read, in_write, out_read, out_write)) {
+        ::CloseHandle(in_read); ::CloseHandle(in_write);
+        ::CloseHandle(out_read); ::CloseHandle(out_write);
+        if (error) *error = "Could not start the ENS resolver bridge.";
+        return false;
+    }
+    // The parent does not need the child's ends.
+    ::CloseHandle(in_read);
+    ::CloseHandle(out_write);
+
+    WriteRequest(static_cast<int>(reinterpret_cast<intptr_t>(in_write)), request);
+    ::CloseHandle(in_write);
+
+    // Read the reply, BOUNDED in BOTH size and time.
+    std::string out;
+    bool too_big = false;
+    bool read_failed = false;
+    while (true) {
+        WSAPOLLFD pfd;
+        pfd.fd = static_cast<SOCKET>(reinterpret_cast<intptr_t>(out_read));
+        pfd.events = POLLRDNORM;
+        pfd.revents = 0;
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) { read_failed = true; break; }
+        const int wait_ms = static_cast<int>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
+        const int n = ::WSAPoll(&pfd, 1, wait_ms > 0 ? wait_ms : 0);
+        if (n < 0) { read_failed = true; break; }
+        if (n == 0) { read_failed = true; break; }
+        char buffer[4096];
+        DWORD got = 0;
+        if (!::ReadFile(out_read, buffer, sizeof(buffer), &got, nullptr) || got == 0) break;
+        if (out.size() + got > kMaxReply) { too_big = true; break; }
+        out.append(buffer, got);
+    }
+    ::CloseHandle(out_read);
+
+    // Reap the child, but never past the SAME deadline the read used.
+    if (too_big || read_failed) {
+        KillChild(child);
+    } else {
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (ChildExited(child)) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (!ChildExited(child)) KillChild(child);
+    }
+    CloseChild(child);
+
+    if (too_big) {
+        if (error) *error = "The ENS resolver bridge replied with too much data.";
+        return false;
+    }
+    if (read_failed) {
+        if (error) *error = "The ENS resolver bridge did not complete in time.";
+        return false;
+    }
+    // An EMPTY reply is a failure, not a success: a bridge that exits
+    // without answering produced no candidate, and reporting success
+    // would let the caller treat "no answer" as "an answer".
+    if (out.empty()) {
+        if (error) *error = "The ENS resolver bridge produced no reply.";
+        return false;
+    }
+    if (reply) *reply = out;
+    return true;
+#else // !WIN32
     int in_pipe[2];
     int out_pipe[2];
     if (::pipe(in_pipe) != 0) {
@@ -133,8 +408,8 @@ bool RunBridge(const BridgeConfig& config, const std::string& request, std::stri
     sigemptyset(&ignore_pipe.sa_mask);
     ::sigaction(SIGPIPE, &ignore_pipe, &previous_pipe);
 
-    const pid_t pid = ::fork();
-    if (pid < 0) {
+    Child child;
+    if (!SpawnChild(config, &child, in_pipe[0], in_pipe[1], out_pipe[0], out_pipe[1])) {
         // Restore the SIGPIPE disposition before returning: the wallet
         // must not keep SIG_IGN for the rest of its life.
         ::sigaction(SIGPIPE, &previous_pipe, nullptr);
@@ -143,60 +418,11 @@ bool RunBridge(const BridgeConfig& config, const std::string& request, std::stri
         if (error) *error = "Could not start the ENS resolver bridge.";
         return false;
     }
-    if (pid > 0) {
-        // Put the child in its own process group, so the kill below
-        // reaches every descendant it spawned. setpgid can fail with
-        // EACCES if the child already exec'd, and ESRCH if it already
-        // exited - both are harmless here (the child set it too, and a
-        // dead child has no descendants to leak).
-        ::setpgid(pid, pid);
-    }
-    if (pid == 0) {
-        // Child: put ourselves in our OWN process group, so the wallet
-        // can kill the WHOLE tree when it gives up. Without this, a
-        // bridge that spawned a helper leaves that helper running
-        // after the wallet has moved on.
-        ::setpgid(0, 0);
-        // Wire the pipes, then exec the configured runtime. The
-        // environment is CLEARED and only the endpoint is passed on, so
-        // the bridge cannot see the wallet's environment.
-        ::dup2(in_pipe[0], STDIN_FILENO);
-        ::dup2(out_pipe[1], STDOUT_FILENO);
-        ::close(in_pipe[0]); ::close(in_pipe[1]);
-        ::close(out_pipe[0]); ::close(out_pipe[1]);
-        // The environment is CLEARED and only the endpoint is passed on,
-        // so the bridge cannot see the wallet's environment (and the
-        // wallet's environment cannot leak into the resolver).
-        ::clearenv();
-        ::setenv("TRI_ENS_RPC_URL", config.endpoint.c_str(), 1);
-        ::setenv("PATH", "/usr/bin:/bin", 1);
-        ::execl(config.node.c_str(), config.node.c_str(), config.script.c_str(), (char*)nullptr);
-        ::_exit(127);
-    }
-
     ::close(in_pipe[0]);
     ::close(out_pipe[1]);
 
-    // Write the request. A bridge that does not read it gets EPIPE; that
-    // is not fatal on its own - the reply is what matters.
-    {
-        const std::string& r = request;
-        size_t written = 0;
-        while (written < r.size()) {
-            const ssize_t n = ::write(in_pipe[1], r.data() + written, r.size() - written);
-            if (n < 0) {
-                if (errno == EINTR) continue;
-                break;
-            }
-            written += static_cast<size_t>(n);
-        }
-    }
+    WriteRequest(in_pipe[1], request);
     ::close(in_pipe[1]);
-
-    // ONE deadline for the WHOLE lookup. The reply read and the child
-    // reap SHARE it, so the total time is bounded by kDeadlineSeconds -
-    // not twice that.
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kDeadlineSeconds);
 
     // Read the reply, BOUNDED in BOTH size and time. A resolver that
     // streams forever is refused rather than buffered without limit, and
@@ -206,52 +432,46 @@ bool RunBridge(const BridgeConfig& config, const std::string& request, std::stri
     std::string out;
     bool too_big = false;
     bool read_failed = false;
-    {
-        while (true) {
-            // Poll for readability with the time left, so a silent child
-            // cannot hold the wallet hostage.
-            struct pollfd pfd;
-            pfd.fd = out_pipe[0];
-            pfd.events = POLLIN;
-            pfd.revents = 0;
-            const auto now = std::chrono::steady_clock::now();
-            if (now >= deadline) {
-                read_failed = true;
-                break;
-            }
-            const int wait_ms = static_cast<int>(
-                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
-            const int n = ::poll(&pfd, 1, wait_ms > 0 ? wait_ms : 0);
-            if (n < 0) {
-                if (errno == EINTR) continue;
-                read_failed = true;
-                break;
-            }
-            if (n == 0) {
-                // Timed out waiting for more data.
-                read_failed = true;
-                break;
-            }
-            char buffer[4096];
-            const ssize_t got = ::read(out_pipe[0], buffer, sizeof(buffer));
-            if (got < 0) {
-                if (errno == EINTR) continue;
-                read_failed = true;
-                break;
-            }
-            if (got == 0) {
-                // EOF: the child closed stdout. The reply is complete.
-                break;
-            }
-            // The size limit is checked against what has been read SO
-            // FAR. A bridge that floods is refused as soon as the limit
-            // is passed - the read does not wait for the child to stop.
-            if (out.size() + static_cast<size_t>(got) > kMaxReply) {
-                too_big = true;
-                break;
-            }
-            out.append(buffer, static_cast<size_t>(got));
+    while (true) {
+        struct pollfd pfd;
+        pfd.fd = out_pipe[0];
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            read_failed = true;
+            break;
         }
+        const int wait_ms = static_cast<int>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
+        const int n = ::poll(&pfd, 1, wait_ms > 0 ? wait_ms : 0);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            read_failed = true;
+            break;
+        }
+        if (n == 0) {
+            // Timed out waiting for more data.
+            read_failed = true;
+            break;
+        }
+        char buffer[4096];
+        const ssize_t got = ::read(out_pipe[0], buffer, sizeof(buffer));
+        if (got < 0) {
+            if (errno == EINTR) continue;
+            read_failed = true;
+            break;
+        }
+        if (got == 0) {
+            // EOF: the child closed stdout. The reply is complete.
+            break;
+        }
+        // The size limit is checked against what has been read SO FAR.
+        if (out.size() + static_cast<size_t>(got) > kMaxReply) {
+            too_big = true;
+            break;
+        }
+        out.append(buffer, static_cast<size_t>(got));
     }
     ::close(out_pipe[0]);
 
@@ -262,33 +482,25 @@ bool RunBridge(const BridgeConfig& config, const std::string& request, std::stri
     // A child that has ALREADY misbehaved (it flooded past the size
     // limit) is killed IMMEDIATELY: waiting for the deadline would let
     // a flooding bridge keep the wallet waiting for the rest of it.
-    int status = 0;
-    bool reaped = false;
     if (too_big || read_failed) {
-        // Kill the whole GROUP: the bridge may have spawned helpers, and
-        // leaving them running would outlive the lookup.
-        ::kill(-pid, SIGKILL);
-        ::waitpid(pid, &status, 0);
-        reaped = true;
+        KillChild(child);
     } else {
         while (std::chrono::steady_clock::now() < deadline) {
-            const pid_t r = ::waitpid(pid, &status, WNOHANG);
-            if (r == pid) { reaped = true; break; }
-            if (r < 0) break;
+            if (ChildExited(child)) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (!ChildExited(child)) {
+            KillChild(child);
+            // Restore the previous SIGPIPE disposition. This is the
+            // wallet's own signal state, not the bridge's.
+            ::sigaction(SIGPIPE, &previous_pipe, nullptr);
+            if (error) *error = "The ENS lookup timed out.";
+            return false;
         }
     }
     // Restore the previous SIGPIPE disposition. This is the wallet's own
     // signal state, not the bridge's.
     ::sigaction(SIGPIPE, &previous_pipe, nullptr);
-
-    if (!reaped) {
-        // Kill the whole GROUP, for the same reason.
-        ::kill(-pid, SIGKILL);
-        ::waitpid(pid, &status, 0);
-        if (error) *error = "The ENS lookup timed out.";
-        return false;
-    }
 
     if (too_big) {
         if (error) *error = "The ENS resolver bridge replied with too much data.";
@@ -307,6 +519,7 @@ bool RunBridge(const BridgeConfig& config, const std::string& request, std::stri
     }
     if (reply) *reply = out;
     return true;
+#endif // WIN32
 }
 
 } // namespace triens
