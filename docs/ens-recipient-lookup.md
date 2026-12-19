@@ -32,3 +32,15 @@ echo '{"action":"lookup","name":"example.eth"}' | \
 ```
 
 A successful response is `{"ok":true,"candidate":{...}}`; recheck the unchanged candidate with `{"action":"recheck","candidate":{...}}`. The standalone bridge enforces the 4096-byte input bound and one JSON response; deadline, output-size limit, cancellation and child reaping are the responsibility of a parent supervisor. Direct CLI use without a supervisor is not a supported untrusted-input interface. See `docs/ens-desktop-bridge.md` in the Triangles SDK for the full contract.
+
+## Packaging the runtime beside the wallet
+
+Release packaging must stage the reviewed SDK runtime into `ens-runtime/` beside the wallet executable (on macOS, beside the binary inside `Contents/MacOS`):
+
+```sh
+scripts/ci/stage-ens-runtime.sh /path/to/reviewed-sdk-stage <package-dir>
+```
+
+The source is a stage produced by the SDK `ens-runtime/build.mjs` (`node`/`node.exe`, `ens-desktop.mjs`, `build-pins.json`). The script verifies both SHA-256 pins before copying, writes `ens-runtime/build-pins.json` and refuses a missing or tampered runtime. At runtime the wallet auto-discovers `ens-runtime/node` (or `node.exe`) and `ens-runtime/ens-desktop.mjs` beside the executable; `TRI_ENS_RPC_URL` is still required. Environment `TRI_ENS_NODE` / `TRI_ENS_BRIDGE` remain development overrides only.
+
+Linux `.deb` packages place the runtime under `/usr/lib/cryptographic-triangles/ens-runtime/`; the Windows portable zip places it beside `triangles-qt.exe`; the macOS app places it beside the `MacOS/triangles-qt` executable.
