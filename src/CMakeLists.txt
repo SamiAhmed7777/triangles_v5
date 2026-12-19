@@ -74,6 +74,8 @@ set(CORE_SOURCES
     rpcnet.cpp
     rpcmining.cpp
     rpcwallet.cpp
+    rpcens.cpp
+    ens_bridge.cpp
     rpcblockchain.cpp
     rpcrawtransaction.cpp
     rpcsmessage.cpp

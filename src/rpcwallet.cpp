@@ -12,6 +12,8 @@
 #include "i2p/i2p_embedded.h"
 #include "tor/onion_v3.h"
 #include "tor/tor_embedded.h"
+#include "rpcens.h"
+#include "ens_resolver.h"
 
 #include <memory>
 
@@ -289,7 +291,6 @@ Value setaccount(const Array& params, bool fHelp)
     if (!address.IsValid())
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid Triangles address");
 
-
     string strAccount;
     if (params.size() > 1)
         strAccount = AccountFromValue(params[1]);
@@ -363,7 +364,18 @@ Value sendtoaddress(const Array& params, bool fHelp)
             "<amount> is a real and is rounded to the nearest 0.000001"
             + HelpRequiringPassphrase());
 
-    CTrianglesAddress address(params[0].get_str());
+    std::string addressText = params[0].get_str();
+    if (addressText.find('.') != std::string::npos) {
+        const auto canonical = triens::CanonicalName(addressText);
+        if (!canonical || *canonical != addressText)
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid ENS name");
+        std::string ensError;
+        const auto resolved = triens::ResolveNameCandidate(*canonical, true, ensError);
+        if (!resolved)
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, ensError);
+        addressText = resolved->address;
+    }
+    CTrianglesAddress address(addressText);
     if (!address.IsValid())
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid Triangles address");
 
