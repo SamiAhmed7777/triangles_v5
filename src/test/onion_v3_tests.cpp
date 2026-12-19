@@ -6,6 +6,7 @@
 
 #include "util.h"
 #include "onionseed.h"
+#include "onion_payment.h"
 #include "protocol.h"
 #include "tor/onion_v3.h"
 
@@ -109,6 +110,29 @@ size_t CountOnionSeeds() {
 } // anonymous namespace
 
 BOOST_AUTO_TEST_SUITE(onion_v3_tests)
+
+BOOST_AUTO_TEST_CASE(onion_recipient_configured_address_validation)
+{
+    std::string out;
+    BOOST_CHECK(onionpayment::ParseConfiguredAddress("TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6", false, &out));
+    BOOST_CHECK_EQUAL(out, "TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6");
+    BOOST_CHECK(!onionpayment::ParseConfiguredAddress("TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6", true, &out));
+    BOOST_CHECK(!onionpayment::ParseConfiguredAddress("", false, &out));
+    BOOST_CHECK(!onionpayment::ParseConfiguredAddress("not-an-address", false, &out));
+    BOOST_CHECK(!onionpayment::ParseConfiguredAddress("TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE7", false, &out));
+    BOOST_CHECK(!onionpayment::ParseConfiguredAddress("TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6", false, nullptr));
+}
+
+BOOST_AUTO_TEST_CASE(onion_recipient_exact_outbound_peer_only)
+{
+    const std::string host = "jph52bgtrsby75apf2vankgxgeolu3t4dqnmdqo77atndn6ju5qye4yd.onion";
+    BOOST_CHECK(onionpayment::IsExactOutboundOnionPeer(false, host, host, true));
+    BOOST_CHECK(!onionpayment::IsExactOutboundOnionPeer(true, host, host, true));
+    BOOST_CHECK(!onionpayment::IsExactOutboundOnionPeer(false, host + ".evil", host, true));
+    BOOST_CHECK(!onionpayment::IsExactOutboundOnionPeer(false, "x" + host, host, true));
+    BOOST_CHECK(!onionpayment::IsExactOutboundOnionPeer(false, host, host, false));
+    BOOST_CHECK(!onionpayment::IsExactOutboundOnionPeer(false, host, "", true));
+}
 
 BOOST_AUTO_TEST_CASE(onion_recipient_request_fits_wire_header)
 {

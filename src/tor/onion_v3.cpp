@@ -29,6 +29,7 @@
 #include "../walletdb.h"
 #include "../main.h"
 #include "../init.h"
+#include "../onion_payment.h"
 #include "../crypter.h"
 
 #include <openssl/evp.h>
@@ -2411,7 +2412,9 @@ bool CTorV3Manager::ResolveOnionAddress(const std::string& onion, std::string& t
         LOCK(cs_vNodes);
         for (CNode* pn : vNodes)
         {
-            if (!pn->fInbound && pn->addr.ToStringIP() == onionHost)
+            if (onionpayment::IsExactOutboundOnionPeer(
+                    pn->fInbound, pn->addr.ToStringIP(), onionHost,
+                    CTorV3Service::ValidateOnionAddress(onionHost)))
             {
                 pnode = pn;
                 break;

@@ -10,6 +10,7 @@
 #include "txdb.h"
 #include "net.h"
 #include "init.h"
+#include "onion_payment.h"
 #include "ui_interface.h"
 #include "kernel.h"
 #include "smessage.h"
@@ -5860,10 +5861,13 @@ bool static ProcessMessage(CNode* pfrom, string strCommand, CDataStream& vRecv)
         // expose an arbitrary wallet address or allocate keys on peer request.
         if (!pwalletMain || fTestNet)
             return true;
-        const std::string strAddr = GetArg(std::string_view{"-onionpaymentaddress"}, std::string_view{""});
+        std::string strAddr;
+        if (!onionpayment::ParseConfiguredAddress(
+                GetArg(std::string_view{"-onionpaymentaddress"}, std::string_view{""}), fTestNet, &strAddr))
+            return true;
         CTrianglesAddress addr(strAddr);
         CKeyID keyID;
-        if (strAddr.empty() || !addr.IsValid() || addr.ToString() != strAddr || !addr.GetKeyID(keyID))
+        if (!addr.GetKeyID(keyID))
             return true;
 
         // Get our onion address to sign
