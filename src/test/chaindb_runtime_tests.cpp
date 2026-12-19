@@ -26,6 +26,7 @@
 #define BOOST_TEST_MODULE chaindb_runtime_tests_standalone
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
 #include <fstream>
 #include <string>
 
@@ -661,6 +662,88 @@ BOOST_AUTO_TEST_CASE(marker_removed_after_successful_migration)
     WipeChainDataDir();
     fs::remove_all(GetDataDir() / "txleveldb");
     mapArgs.erase("-chaindb");
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_AUTO_TEST_SUITE(addressindex_storage_tests)
+
+// The existing standalone fixture fences database writes into its own
+// temporary datadir. Exercise actual named APIs, not just serialization.
+BOOST_AUTO_TEST_CASE(address_types_history_utxos_and_restart)
+{
+    ResetChainDBStatics();
+    const uint160 hash("0x1234567890abcdef1234567890abcdef12345678");
+    const uint160 other("0x9876");
+    const uint256 a("0x11"), b("0x22"), c("0x33");
+    const CScript script = CScript() << OP_1;
+    for (const std::string backend : {"rocksdb", "leveldb"})
+    {
+        mapArgs["-chaindb"] = backend;
+        auto db = MakeChainDB("cr+");
+        BOOST_REQUIRE(db != nullptr);
+        BOOST_REQUIRE(db->TxnBegin());
+        BOOST_REQUIRE(db->WriteAddressBalance(1, hash, 70));
+        BOOST_REQUIRE(db->WriteAddressBalance(2, hash, 90));
+        BOOST_REQUIRE(db->WriteAddressUtxo(1, hash, a, 0, 30, 255, script));
+        BOOST_REQUIRE(db->WriteAddressUtxo(1, hash, b, 1, 40, 256, script));
+        BOOST_REQUIRE(db->WriteAddressUtxo(2, hash, c, 2, 90, 257, script));
+        BOOST_REQUIRE(db->WriteAddressTxId(1, hash, 255, 0, a));
+        BOOST_REQUIRE(db->WriteAddressTxId(1, hash, 256, 1, b));
+        BOOST_REQUIRE(db->WriteAddressTxId(2, hash, 257, 0, c));
+        BOOST_REQUIRE(db->TxnCommit());
+        db->Close();
+        db.reset();
+        db = MakeChainDB("r+");
+        BOOST_REQUIRE(db != nullptr);
+        int64_t balance = 0;
+        BOOST_REQUIRE(db->ReadAddressBalance(1, hash, balance));
+        BOOST_CHECK_EQUAL(balance, 70);
+        BOOST_REQUIRE(db->ReadAddressBalance(2, hash, balance));
+        BOOST_CHECK_EQUAL(balance, 90);
+        std::vector<std::pair<COutPoint, std::pair<int64_t, int>>> utxos;
+        BOOST_REQUIRE(db->GetAddressUtxos(1, hash, utxos));
+        BOOST_REQUIRE_EQUAL(utxos.size(), 2);
+        BOOST_CHECK(utxos[0].first == COutPoint(a, 0));
+        BOOST_CHECK_EQUAL(utxos[0].second.first, 30);
+        BOOST_CHECK_EQUAL(utxos[0].second.second, 255);
+        BOOST_CHECK(utxos[1].first == COutPoint(b, 1));
+        BOOST_CHECK_EQUAL(utxos[1].second.first, 40);
+        BOOST_CHECK_EQUAL(utxos[1].second.second, 256);
+        BOOST_REQUIRE(db->GetAddressUtxos(2, hash, utxos));
+        BOOST_REQUIRE_EQUAL(utxos.size(), 1);
+        BOOST_CHECK(utxos[0].first == COutPoint(c, 2));
+        BOOST_CHECK_EQUAL(utxos[0].second.first, 90);
+        BOOST_REQUIRE(db->GetAddressUtxos(1, other, utxos));
+        BOOST_CHECK(utxos.empty());
+
+        std::vector<uint256> txids;
+        BOOST_REQUIRE(db->GetAddressTxIds(1, hash, 0, 1000, txids));
+        BOOST_REQUIRE_EQUAL(txids.size(), 2);
+        BOOST_CHECK(std::find(txids.begin(), txids.end(), a) != txids.end());
+        BOOST_CHECK(std::find(txids.begin(), txids.end(), b) != txids.end());
+        BOOST_REQUIRE(db->GetAddressTxIds(2, hash, 0, 1000, txids));
+        BOOST_REQUIRE_EQUAL(txids.size(), 1);
+        BOOST_CHECK(txids[0] == c);
+        BOOST_REQUIRE(db->GetAddressTxIds(1, hash, 0, 255, txids));
+        BOOST_REQUIRE_EQUAL(txids.size(), 1);
+        BOOST_CHECK(txids[0] == a);
+        BOOST_REQUIRE(db->GetAddressTxIds(1, hash, 256, 256, txids));
+        BOOST_REQUIRE_EQUAL(txids.size(), 1);
+        BOOST_CHECK(txids[0] == b);
+        BOOST_REQUIRE(db->TxnBegin());
+        BOOST_REQUIRE(db->EraseAddressUtxo(1, hash, a, 0));
+        BOOST_REQUIRE(db->WriteAddressBalance(1, hash, 40));
+        BOOST_REQUIRE(db->TxnCommit());
+        BOOST_REQUIRE(db->GetAddressUtxos(1, hash, utxos));
+        BOOST_REQUIRE_EQUAL(utxos.size(), 1);
+        BOOST_CHECK(utxos[0].first == COutPoint(b, 1));
+        BOOST_REQUIRE(db->GetAddressTxIds(1, hash, 0, 1000, txids));
+        BOOST_CHECK_EQUAL(txids.size(), 2); // spending doesn't erase history
+        db->Close();
+        db.reset();
+        mapArgs.erase("-chaindb");
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

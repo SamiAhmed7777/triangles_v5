@@ -275,8 +275,10 @@ bool CTxDBBase::GetAddressTxIds(int nType, const uint160& hashBytes,
     vTxIds.clear();
 
     CDataStream ssKeyPrefix(SER_DISK, CLIENT_VERSION);
+    // Heights are serialized little-endian; bytewise database order is
+    // not numeric height order. Seek to the address prefix and filter.
     ssKeyPrefix << make_pair(string("addrtxid"),
-                             CAddressTxIdKey(nType, hashBytes, nStartHeight, 0, uint256(0)));
+                             CAddressTxIdKey(nType, hashBytes, 0, 0, uint256(0)));
     string strPrefixBegin = ssKeyPrefix.str();
 
     auto it = NewIterator();
@@ -293,8 +295,8 @@ bool CTxDBBase::GetAddressTxIds(int nType, const uint160& hashBytes,
         ssKey >> txIdKey;
         if (txIdKey.nType != nType || txIdKey.hashBytes != hashBytes)
             break;
-        if (txIdKey.nHeight > nEndHeight)
-            break;
+        if (txIdKey.nHeight < nStartHeight || txIdKey.nHeight > nEndHeight)
+            continue;
 
         vTxIds.push_back(txIdKey.txhash);
     }
