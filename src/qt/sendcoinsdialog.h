@@ -2,6 +2,7 @@
 #define SENDCOINSDIALOG_H
 
 #include <QDialog>
+#include <QJsonObject>
 #include <QString>
 
 namespace Ui {
@@ -10,6 +11,11 @@ namespace Ui {
 class WalletModel;
 class SendCoinsEntry;
 class SendCoinsRecipient;
+class QLabel;
+class QLineEdit;
+class QProcess;
+class QPushButton;
+class QTimer;
 
 QT_BEGIN_NAMESPACE
 class QUrl;
@@ -45,8 +51,37 @@ private:
     Ui::SendCoinsDialog *ui;
     WalletModel *model;
     bool fNewRecipientAllowed;
+    QLineEdit *ensNameEdit;
+    QPushButton *ensLookupButton;
+    QPushButton *ensConfirmButton;
+    QPushButton *ensUseButton;
+    QPushButton *ensCancelButton;
+    QLabel *ensResultLabel;
+    QLabel *ensStatusLabel;
+    QProcess *ensProcess;
+    QTimer *ensTimer;
+    QJsonObject ensCandidate;
+    QJsonObject ensOriginalCandidate;
+    QString ensRequestedName;
+    QString ensCheckedAddress;
+    QByteArray ensStdout;
+    int ensStage;
+
+    void setupEnsPanel();
+    void ensInvalidate();
+    void ensSetBusy(bool busy);
+    void ensStartRequest(const QJsonObject &request, int stage);
+    bool ensValidateCandidate(const QJsonObject &candidate, QString *addressOut, QString *errorOut);
 
 private slots:
+    void onEnsLookupClicked();
+    void onEnsConfirmClicked();
+    void onEnsUseClicked();
+    void onEnsCancelClicked();
+    void onEnsNameEdited();
+    void onEnsProcessFinished(int exitCode, int exitStatus);
+    void onEnsStdoutReady();
+    void onEnsTimeout();
     void on_sendButton_clicked();
     void removeEntry(SendCoinsEntry* entry);
     void updateDisplayUnit();
