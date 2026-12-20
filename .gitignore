@@ -63,6 +63,7 @@ temp/
 # validate against it, so it must be tracked. It is force-added below
 # because of the blanket *.json rule above.
 !src/test/ens-vectors.json
+!src/test/walletaddr-interop-vectors.json
 tmp/
 testnet-sync/
 
