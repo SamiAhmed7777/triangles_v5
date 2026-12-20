@@ -10,6 +10,7 @@
 #include "json/json_compat.h"
 
 #include "main.h"
+#include "atomic_swap_timelock_spec.h"
 #include "wallet.h"
 
 using namespace std;
@@ -115,6 +116,33 @@ read_json(const std::string& filename)
 }
 
 BOOST_AUTO_TEST_SUITE(script_tests)
+
+// Cross-client numeric readiness vectors: never used in the consensus path.
+
+BOOST_AUTO_TEST_CASE(legacy_nop2_remains_unassigned)
+{
+    CTransaction tx;
+    const CScript script = CScript() << OP_NOP2 << OP_1;
+    BOOST_CHECK(VerifyScript(CScript(), script, tx, 0, SIGHASH_NONE));
+}
+
+BOOST_AUTO_TEST_CASE(atomic_swap_timelock_reference)
+{
+    using atomic_swap_spec::LockTimeSatisfied;
+    constexpr uint32_t nonfinal = 0xfffffffeU;
+    BOOST_CHECK(LockTimeSatisfied(0, 0, nonfinal));
+    BOOST_CHECK(LockTimeSatisfied(100, 100, nonfinal));
+    BOOST_CHECK(!LockTimeSatisfied(101, 100, nonfinal));
+    BOOST_CHECK(!LockTimeSatisfied(-1, 100, nonfinal));
+    BOOST_CHECK(!LockTimeSatisfied(100, 100, 0xffffffffU));
+    BOOST_CHECK(!LockTimeSatisfied(100, 500000000U, nonfinal));
+    BOOST_CHECK(!LockTimeSatisfied(500000000, 499999999U, nonfinal));
+    BOOST_CHECK(LockTimeSatisfied(500000000, 500000000U, nonfinal));
+    BOOST_CHECK(LockTimeSatisfied(4294967295LL, 4294967295U, nonfinal));
+    BOOST_CHECK(!LockTimeSatisfied(4294967296LL, 4294967295U, nonfinal));
+}
+
+
 
 BOOST_AUTO_TEST_CASE(script_valid)
 {
