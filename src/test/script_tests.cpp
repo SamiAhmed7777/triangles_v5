@@ -144,6 +144,44 @@ BOOST_AUTO_TEST_CASE(atomic_swap_timelock_reference)
 
 
 
+
+BOOST_AUTO_TEST_CASE(atomic_swap_operand_reference)
+{
+    using namespace atomic_swap_spec;
+    const std::vector<uint32_t> sequences{0xfffffffeU, 0xffffffffU};
+    BOOST_CHECK(!CheckOperand({}, 100, sequences, 0));
+    BOOST_CHECK(CheckOperand({{}}, 0, sequences, 0));
+    BOOST_CHECK(CheckOperand({{100}}, 100, sequences, 0));
+    BOOST_CHECK(!CheckOperand({{101}}, 100, sequences, 0));
+    BOOST_CHECK(!CheckOperand({{0x81}}, 100, sequences, 0));
+    BOOST_CHECK(CheckOperand({{0x80}}, 0, sequences, 0));
+    BOOST_CHECK(!CheckOperand({{100}}, 100, sequences, 1));
+    BOOST_CHECK(!CheckOperand({{100}}, 100, sequences, 2));
+    BOOST_CHECK(!CheckOperand({{1, 0, 0, 0, 0, 0}}, 100, sequences, 0));
+    BOOST_CHECK(CheckOperand({{0xff, 0xff, 0xff, 0xff, 0}}, 0xffffffffU, sequences, 0));
+    const std::vector<std::vector<uint8_t>> stack{{42}, {100}};
+    BOOST_CHECK(CheckOperand(stack, 100, sequences, 0));
+    BOOST_CHECK((stack == std::vector<std::vector<uint8_t>>{{42}, {100}}));
+}
+
+// Synthetic transaction tests exercise the actual Classic finality method.
+// No wallet, funds, script outputs, RPC, or network.
+BOOST_AUTO_TEST_CASE(atomic_swap_refund_finality_boundary)
+{
+    CTransaction tx;
+    tx.vin.resize(1);
+    tx.vin[0].nSequence = 0xfffffffeU;
+    tx.nLockTime = 100;
+    BOOST_CHECK(!tx.IsFinal(99, 1700000000));
+    BOOST_CHECK(!tx.IsFinal(100, 1700000000));
+    BOOST_CHECK(tx.IsFinal(101, 1700000000));
+    tx.nLockTime = 1700000000U;
+    BOOST_CHECK(!tx.IsFinal(100, 1699999999));
+    BOOST_CHECK(!tx.IsFinal(100, 1700000000));
+    BOOST_CHECK(tx.IsFinal(100, 1700000001));
+}
+
+
 BOOST_AUTO_TEST_CASE(script_valid)
 {
     // Read tests from test/data/script_valid.json
