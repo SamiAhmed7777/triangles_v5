@@ -673,6 +673,18 @@ if(BUILD_TESTS)
     list(FILTER TEST_SOURCES EXCLUDE REGEX "ens_vectors_tests_main[.]cpp$")
     # The bridge tests have a standalone main as well.
     list(FILTER TEST_SOURCES EXCLUDE REGEX "ens_bridge_tests_main[.]cpp$")
+    # Standalone market snapshots: no wallet, network, or transaction signing.
+    list(FILTER TEST_SOURCES EXCLUDE REGEX "market_snapshot(_qt)?_tests_main[.]cpp$")
+    add_executable(test_market_snapshot test/market_snapshot_tests_main.cpp)
+    target_include_directories(test_market_snapshot PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME market_snapshot_tests COMMAND test_market_snapshot)
+    if(BUILD_QT)
+        add_executable(test_market_snapshot_qt test/market_snapshot_qt_tests_main.cpp)
+        target_include_directories(test_market_snapshot_qt PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+        target_link_libraries(test_market_snapshot_qt PRIVATE Qt5::Core)
+        add_test(NAME market_snapshot_qt_tests COMMAND test_market_snapshot_qt)
+    endif()
+
     add_executable(test_ens_record
         "${CMAKE_CURRENT_SOURCE_DIR}/test/ens_record_tests_main.cpp")
     target_include_directories(test_ens_record PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
