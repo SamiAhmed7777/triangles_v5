@@ -20,3 +20,14 @@ The acceptance script uses native RPC and checks funded payment, restart, compet
 and reconfirmation. It refuses to run without an OS network namespace containing only loopback.
 This fixture does not prove production PoS, public-testnet interoperability or BTCPay/Pocket release
 readiness. Do not distribute a fixture build.
+
+The fixture also checks `getoutpointsnapshot`, a read-only JSON-RPC command
+that is disabled until the operator sets `-rpcoutpointsnapshot=1`. It accepts
+1–16 distinct confirmed `txid:vout` strings, a byte count (1–2500) and the
+expected active tip hash. It replies in request order with the chain, tip,
+minimum fee in atom strings and each output's atom value, script, confirmation
+count, reward flags and local mempool-spend flag. A stale tip, initial download
+or missing confirmed output rejects the entire snapshot. It does not admit,
+reserve or broadcast anything, does not verify maturity and does not prove
+that the node is current. Keep it on authenticated loopback JSON-RPC with an
+explicit method allowlist; do not expose it through an Internet-facing proxy.
