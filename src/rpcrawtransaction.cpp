@@ -566,25 +566,28 @@ Value getoutpointsnapshot(const Array& params, bool fHelp)
     if (IsInitialBlockDownload())
         throw JSONRPCError(RPC_CLIENT_IN_INITIAL_DOWNLOAD, "Chain download is incomplete");
     auto db = MakeChainDB("r");
-    LOCK(mempool.cs);
     Array inputs;
-    for (size_t i = 0; i < points.size(); ++i)
     {
-        const COutPoint& point = points[i];
-        CUtxoEntry coin;
-        if (!db->ReadUtxo(point.hash, point.n, coin) || coin.IsNull() ||
-            coin.nHeight < 0 || coin.nHeight > pindexBest->nHeight || !MoneyRange(coin.nValue))
-            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Confirmed output unavailable");
-        Object input;
-        input.push_back(Pair("outpoint", refs[i].get_str()));
-        input.push_back(Pair("script", HexStr(coin.scriptPubKey.begin(), coin.scriptPubKey.end())));
-        input.push_back(Pair("atoms", std::to_string(coin.nValue)));
-        input.push_back(Pair("unspent", true));
-        input.push_back(Pair("pendingSpend", mempool.mapNextTx.count(point) != 0));
-        input.push_back(Pair("coinbase", coin.fCoinBase));
-        input.push_back(Pair("coinstake", coin.fCoinStake));
-        input.push_back(Pair("confirmations", int64_t(pindexBest->nHeight) - coin.nHeight + 1));
-        inputs.push_back(input);
+        // Keep cs_main held while taking the mempool snapshot.
+        LOCK(mempool.cs);
+        for (size_t i = 0; i < points.size(); ++i)
+        {
+            const COutPoint& point = points[i];
+            CUtxoEntry coin;
+            if (!db->ReadUtxo(point.hash, point.n, coin) || coin.IsNull() ||
+                coin.nHeight < 0 || coin.nHeight > pindexBest->nHeight || !MoneyRange(coin.nValue))
+                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Confirmed output unavailable");
+            Object input;
+            input.push_back(Pair("outpoint", refs[i].get_str()));
+            input.push_back(Pair("script", HexStr(coin.scriptPubKey.begin(), coin.scriptPubKey.end())));
+            input.push_back(Pair("atoms", std::to_string(coin.nValue)));
+            input.push_back(Pair("unspent", true));
+            input.push_back(Pair("pendingSpend", mempool.mapNextTx.count(point) != 0));
+            input.push_back(Pair("coinbase", coin.fCoinBase));
+            input.push_back(Pair("coinstake", coin.fCoinStake));
+            input.push_back(Pair("confirmations", int64_t(pindexBest->nHeight) - coin.nHeight + 1));
+            inputs.push_back(input);
+        }
     }
 
     // Mirror CTxMemPool::accept and ConnectInputs rather than giving a fee estimate.
