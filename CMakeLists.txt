@@ -80,6 +80,11 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 
 # ── User-facing options ──
+option(ENABLE_ISOLATED_TESTNET "Build a non-production, disconnected early-PoW test daemon" OFF)
+if(ENABLE_ISOLATED_TESTNET)
+    # This executable is only for disposable integration fixtures.
+    add_compile_definitions(TRI_ISOLATED_TESTNET=1)
+endif()
 option(BUILD_QT           "Build triangles-qt (Qt5 GUI wallet)"              ON)
 option(BUILD_DAEMON       "Build trianglesd (headless daemon)"               ON)
 option(BUILD_CLI          "Build triangles-cli (JSON-RPC client)"            ON)
@@ -89,6 +94,9 @@ option(USE_IPV6           "Enable IPv6 support"                              ON)
 option(USE_QRCODE         "Enable QR code generation via libqrencode"        OFF)
 option(USE_DBUS           "Enable D-Bus notifications (Linux only)"          OFF)
 option(USE_ZMQ            "Enable ZMQ publisher support"                     OFF)
+if(ENABLE_ISOLATED_TESTNET AND (BUILD_QT OR NOT BUILD_DAEMON OR USE_ZMQ))
+    message(FATAL_ERROR "ENABLE_ISOLATED_TESTNET requires BUILD_QT=OFF, BUILD_DAEMON=ON and USE_ZMQ=OFF")
+endif()
 # Triangles is Tor-native.  Tor is REQUIRED — disabling it at build time is
 # not a supported configuration.  The 2026-06-23 DNS2 clearnet-fork incident
 # (5+ days on a parallel chain because someone flipped -notor=1 for
