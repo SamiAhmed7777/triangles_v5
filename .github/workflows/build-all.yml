@@ -948,6 +948,13 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Test exclusive Tor state migration on the runner volume
+        run: |
+          fixture="$(mktemp -d "${RUNNER_TEMP}/tor-state.XXXXXX")"
+          trap 'rm -rf -- "$fixture"' EXIT
+          clang++ -std=c++17 -Wall -Wextra -Werror tests/tor/macos_state_rename.cpp -o "$fixture/test"
+          "$fixture/test" "$fixture"
+
       - name: Set VERSION
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then

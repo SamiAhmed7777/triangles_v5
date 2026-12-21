@@ -9,6 +9,9 @@
 //   2. ENABLE_TOR_EMBEDDED not defined: stubs that fall back to external tor_process
 
 #include "tor_embedded.h"
+#ifdef __APPLE__
+#include "tor_state_rename_macos.h"
+#endif
 #include "../util.h"
 #include "../net.h"
 
@@ -37,6 +40,7 @@
 #include <cerrno>
 #include <cstring>
 
+#ifdef __linux__
 // renameat2(RENAME_EXCHANGE) swaps two directory entries atomically. It is
 // the primitive that lets us move the legacy state directory into the
 // quarantine name without ever leaving the name free for another process
@@ -48,7 +52,8 @@
 extern "C" int renameat2(int olddirfd, const char* oldpath,
                          int newdirfd, const char* newpath,
                          unsigned int flags);
-#endif
+#endif // __linux__
+#endif // WIN32
 
 #ifdef ENABLE_TOR_EMBEDDED
 // Official Tor C API (tor >= 0.4.5)
@@ -166,6 +171,28 @@ bool RepairLegacyTorStateLayoutImpl(const fs::path& torDataDir, const std::funct
         const std::string suffix = (i == 0) ? tsStr : tsStr + "-" + std::to_string(i);
         fs::path candidate = torDataDir / (std::string("state.legacy-dir-") + suffix);
 
+#ifdef __APPLE__
+        if (!renameFn) {
+            // Darwin can claim the unused name and move the directory in one
+            // operation. Never unlink an incumbent or fall back to a replacing
+            // rename if the volume does not implement exclusive rename.
+            ec2 = tor_state::RenameExclusive(statePath.c_str(), candidate.c_str());
+            if (!ec2) {
+                printf("Tor state was a legacy DIRECTORY — moved to %s so Tor can write its "
+                       "state file.\n", candidate.filename().string().c_str());
+                return true;
+            }
+            if (ec2 == std::errc::file_exists)
+                continue;
+            if (errorOut)
+                *errorOut = "Could not move the legacy Tor state directory " + statePath.string() +
+                            " to " + candidate.string() + ": " + ec2.message();
+            printf("WARNING: could not move legacy Tor state directory %s to %s: %s\n",
+                   statePath.string().c_str(), candidate.string().c_str(), ec2.message().c_str());
+            return false;
+        }
+#endif
+
 #ifdef WIN32
         // Windows: CreateFile with CREATE_NEW fails if the path exists.
         HANDLE h = CreateFileA(candidate.string().c_str(), GENERIC_WRITE, 0, nullptr,
@@ -251,7 +278,7 @@ bool RepairLegacyTorStateLayoutImpl(const fs::path& torDataDir, const std::funct
             if (!MoveFileExA(statePath.string().c_str(), quarantine.string().c_str(), 0)) {
                 ec2 = std::make_error_code(std::errc::operation_not_permitted);
             }
-#else
+#elif defined(__linux__)
             // The destination is the empty file WE claimed moments ago (the
             // link() above proved the name was free and we own it), so
             // replacing it destroys nothing of anyone else's.
@@ -288,6 +315,8 @@ bool RepairLegacyTorStateLayoutImpl(const fs::path& torDataDir, const std::funct
                     fs::rename(statePath, quarantine, ec2);
                 }
             }
+#else
+            ec2 = std::make_error_code(std::errc::operation_not_supported);
 #endif
         }
         if (ec2) {
