@@ -10,6 +10,7 @@
 #include "init.h"
 #include "util.h"
 #include "clientversion.h"
+#include "tor/tor_embedded.h"
 #include "updateclient.h"
 
 #include <filesystem>
@@ -197,7 +198,7 @@ OptionsDialog::OptionsDialog(QWidget *parent) :
     ui->proxyIp->setEnabled(false);
     ui->proxyPort->setEnabled(false);
     ui->proxyPort->setValidator(new QIntValidator(1, 65535, this));
-    ui->connectSocks->setText(tr("&Use Tor (SOCKS5):"));
+    ui->connectSocks->setText(tr("&Use built-in Tor (SOCKS5):"));
 
     ui->socksVersion->setEnabled(false);
     ui->socksVersion->addItem("5", 5);
@@ -450,10 +451,15 @@ void OptionsDialog::applyTorDefaults(bool enabled)
     if (!enabled)
         return;
 
-    // One-click Tor mode: populate standard local Tor SOCKS settings.
-    ui->proxyIp->setText("127.0.0.1");
-    ui->proxyPort->setText("9050");
-    ui->socksVersion->setCurrentIndex(ui->socksVersion->findData(5));
+    // One-click built-in Tor mode: point at the embedded Tor listener. Do not
+    // clobber an explicitly configured custom proxy port/address.
+    if (ui->proxyIp->text().trimmed().isEmpty())
+        ui->proxyIp->setText("127.0.0.1");
+    const QString port = ui->proxyPort->text().trimmed();
+    if (port.isEmpty() || port == "9050")
+        ui->proxyPort->setText(QString::number(CTorEmbedded::DEFAULT_SOCKS_PORT));
+    if (ui->socksVersion->currentData().toInt() != 4)
+        ui->socksVersion->setCurrentIndex(ui->socksVersion->findData(5));
 }
 
 bool OptionsDialog::eventFilter(QObject *object, QEvent *event)

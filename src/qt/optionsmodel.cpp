@@ -5,6 +5,7 @@
 #include "init.h"
 #include "walletdb.h"
 #include "guiutil.h"
+#include "tor/tor_embedded.h"
 
 OptionsModel::OptionsModel(QObject *parent) :
     QAbstractListModel(parent)
@@ -12,18 +13,27 @@ OptionsModel::OptionsModel(QObject *parent) :
     Init();
 }
 
+static std::string DefaultTorProxy()
+{
+    return "127.0.0.1:" + std::to_string(CTorEmbedded::DEFAULT_SOCKS_PORT);
+}
+
 bool static ApplyProxySettings()
 {
     QSettings settings;
-    CService addrProxy(settings.value("addrProxy", "127.0.0.1:9050").toString().toStdString());
+    CService addrProxy(settings.value("addrProxy", QString::fromStdString(DefaultTorProxy())).toString().toStdString());
     int nSocksVersion(settings.value("nSocksVersion", 5).toInt());
     if (!settings.value("fUseProxy", false).toBool()) {
         addrProxy = CService();
         nSocksVersion = 0;
         return false;
     }
-    if (nSocksVersion && !addrProxy.IsValid())
-        return false;
+    if (nSocksVersion && !addrProxy.IsValid()) {
+        // Never leave the proxy enabled with an unusable address: fall back
+        // to the wallet's embedded Tor listener.
+        addrProxy = CService("127.0.0.1", CTorEmbedded::DEFAULT_SOCKS_PORT);
+        nSocksVersion = 5;
+    }
     if (!IsLimited(NET_IPV4))
         SetProxy(NET_IPV4, addrProxy, nSocksVersion);
     if (nSocksVersion > 4) {
@@ -65,7 +75,7 @@ void OptionsModel::Init()
     if (settings.contains("nSocksVersion") && settings.value("fUseProxy").toBool())
         SoftSetArg("-socks", settings.value("nSocksVersion").toString().toStdString());
     if (settings.value("fUseProxy", false).toBool()) {
-        const std::string proxyAddr = settings.value("addrProxy", "127.0.0.1:9050").toString().toStdString();
+        const std::string proxyAddr = settings.value("addrProxy", QString::fromStdString(DefaultTorProxy())).toString().toStdString();
         SoftSetArg("-tor", proxyAddr);
         SoftSetArg("-torproxy", proxyAddr);
     }
@@ -109,7 +119,7 @@ QVariant OptionsModel::data(const QModelIndex & index, int role) const
             if (GetProxy(NET_IPV4, proxy))
                 return QVariant(proxy.first.GetPort());
             else
-                return QVariant(9050);
+                return QVariant(CTorEmbedded::DEFAULT_SOCKS_PORT);
         }
         case ProxySocksVersion:
             return settings.value("nSocksVersion", 5);
@@ -166,7 +176,7 @@ bool OptionsModel::setData(const QModelIndex & index, const QVariant & value, in
             break;
         case ProxyIP: {
             proxyType proxy;
-            proxy.first = CService("127.0.0.1", 9050);
+            proxy.first = CService("127.0.0.1", CTorEmbedded::DEFAULT_SOCKS_PORT);
             GetProxy(NET_IPV4, proxy);
 
             CNetAddr addr(value.toString().toStdString());
@@ -177,7 +187,7 @@ bool OptionsModel::setData(const QModelIndex & index, const QVariant & value, in
         break;
         case ProxyPort: {
             proxyType proxy;
-            proxy.first = CService("127.0.0.1", 9050);
+            proxy.first = CService("127.0.0.1", CTorEmbedded::DEFAULT_SOCKS_PORT);
             GetProxy(NET_IPV4, proxy);
 
             proxy.first.SetPort(value.toInt());

@@ -26,13 +26,18 @@ private:
     std::thread torThread;
 
 public:
+    /// The embedded Tor SOCKS listener port. This is the single source of
+    /// truth for the classic wallet's built-in Tor mode; the Options UI and
+    /// OptionsModel must not drift back to a system-Tor 9050 default.
+    static constexpr int DEFAULT_SOCKS_PORT = 19099;
+
     static CTorEmbedded* GetInstance();
 
     CTorEmbedded();
     ~CTorEmbedded();
 
     // Start Tor in a background thread (blocks that thread until shutdown)
-    bool Start(int socksPort = 19099, int hsPort = 24112, bool enableHiddenService = true);
+    bool Start(int socksPort = DEFAULT_SOCKS_PORT, int hsPort = 24112, bool enableHiddenService = true);
 
     // Request Tor to shut down and join the background thread (with timeout).
     // Safe to call multiple times.

@@ -54,7 +54,7 @@ CTorEmbedded* CTorEmbedded::GetInstance()
 
 CTorEmbedded::CTorEmbedded()
     : running(false)
-    , socksPort(19099)
+    , socksPort(DEFAULT_SOCKS_PORT)
     , hiddenServicePort(24112)
     , hiddenServiceEnabled(true)
 {
@@ -374,7 +374,7 @@ bool StartEmbeddedTor()
     }
 
     bool enableHiddenService = GetBoolArg("-torhiddenservice", true);
-    int socksPort = GetArg("-torsocks", 19099);
+    int socksPort = GetArg("-torsocks", CTorEmbedded::DEFAULT_SOCKS_PORT);
     int hsPort    = enableHiddenService ? GetArg("-torhsport", GetListenPort()) : 0;
 
     return CTorEmbedded::GetInstance()->Start(socksPort, hsPort, enableHiddenService);
