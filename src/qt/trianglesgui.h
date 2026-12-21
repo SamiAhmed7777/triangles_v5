@@ -184,6 +184,7 @@ public slots:
     void setWalletTransactionSyncState(bool syncing);
     void setWalletTransactionSyncProgress(bool syncing, int pendingNotifications);
     void updateOnionAddress();
+    void showTorStatus();
     void updateI2PAddress();
     void updateHDStatus();
 
