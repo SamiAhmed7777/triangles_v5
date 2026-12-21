@@ -67,7 +67,35 @@ CTorEmbedded::~CTorEmbedded()
 
 std::string CTorEmbedded::GetSocksProxy() const
 {
-    return "127.0.0.1:" + std::to_string(socksPort);
+    return "127.0.0.1:" + std::to_string(GetSocksPort());
+}
+
+CTorEmbedded::Status CTorEmbedded::GetStatus() const
+{
+    const std::lock_guard<std::mutex> lock(statusMutex);
+    return {running.load(), socksPort, hiddenServicePort, hiddenServiceEnabled, onionHostname, lastError};
+}
+
+void CTorEmbedded::ResetStatus(int socks, int hsPort, bool enableHiddenService)
+{
+    const std::lock_guard<std::mutex> lock(statusMutex);
+    socksPort = socks;
+    hiddenServiceEnabled = enableHiddenService;
+    hiddenServicePort = enableHiddenService ? hsPort : 0;
+    onionHostname.clear();
+    lastError.clear();
+}
+
+void CTorEmbedded::SetOnionAddress(const std::string& value)
+{
+    const std::lock_guard<std::mutex> lock(statusMutex);
+    onionHostname = value;
+}
+
+void CTorEmbedded::SetStartupError(const std::string& value)
+{
+    const std::lock_guard<std::mutex> lock(statusMutex);
+    lastError = value;
 }
 
 #ifdef ENABLE_TOR_EMBEDDED
@@ -118,11 +146,7 @@ bool CTorEmbedded::Start(int socks, int hsPort, bool enableHiddenService)
 {
     if (running.load()) return true;
 
-    lastError.clear();
-    socksPort = socks;
-    hiddenServiceEnabled = enableHiddenService;
-    hiddenServicePort = hiddenServiceEnabled ? hsPort : 0;
-    onionHostname.clear();
+    ResetStatus(socks, hsPort, enableHiddenService);
 
     // Prepare Tor data directory under the wallet's data dir
     torDataDir = (::GetDataDir() / "tor_data").string();
@@ -246,10 +270,12 @@ bool CTorEmbedded::Start(int socks, int hsPort, bool enableHiddenService)
                     fs::path hostnameFile = fs::path(hsDir) / "hostname";
                     if (fs::exists(hostnameFile)) {
                         std::ifstream f(hostnameFile.string().c_str());
+                        std::string hostname;
                         if (f.is_open())
-                            std::getline(f, onionHostname);
-                        if (!onionHostname.empty())
-                            printf("Tor hidden service: %s\n", onionHostname.c_str());
+                            std::getline(f, hostname);
+                        SetOnionAddress(hostname);
+                        if (!hostname.empty())
+                            printf("Tor hidden service: %s\n", hostname.c_str());
                     }
                 }
                 return true;
@@ -257,13 +283,13 @@ bool CTorEmbedded::Start(int socks, int hsPort, bool enableHiddenService)
         }
 
         if (!running.load()) {
-            lastError = "Embedded Tor thread exited during bootstrap before the SOCKS proxy became available.";
+            SetStartupError("Embedded Tor thread exited during bootstrap before the SOCKS proxy became available.");
             printf("ERROR: Embedded Tor thread exited during bootstrap\n");
             return false;
         }
     }
 
-    lastError = strprintf("Embedded Tor did not expose SOCKS port %d within 60 seconds.", socksPort);
+    SetStartupError(strprintf("Embedded Tor did not expose SOCKS port %d within 60 seconds.", socksPort));
     printf("WARNING: Embedded Tor started but SOCKS not ready after 60s (still bootstrapping)\n");
     return true;
 }
@@ -341,15 +367,11 @@ bool CTorEmbedded::Start(int socks, int hsPort, bool enableHiddenService)
 {
     printf("Embedded Tor not compiled in. Using external Tor process.\n");
     // Delegate to the external process manager
-    socksPort = socks;
-    hiddenServiceEnabled = enableHiddenService;
-    hiddenServicePort = hiddenServiceEnabled ? hsPort : 0;
-    onionHostname.clear();
-    lastError.clear();
+    ResetStatus(socks, hsPort, enableHiddenService);
     torDataDir = (::GetDataDir() / "tor_data").string();
     running.store(StartTorProcess(torDataDir, socksPort, hiddenServicePort, hiddenServiceEnabled));
     if (!running.load()) {
-        lastError = CTorProcess::GetInstance()->GetStartupError();
+        SetStartupError(CTorProcess::GetInstance()->GetStartupError());
     }
     return running.load();
 }
