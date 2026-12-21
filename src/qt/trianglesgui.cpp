@@ -51,6 +51,9 @@
 #endif
 
 #include <QApplication>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
 #include <QMainWindow>
 #include <QMenuBar>
 #include <QMenu>
@@ -367,6 +370,8 @@ TrianglesGUI::TrianglesGUI(bool fIsTestnet, QWidget *parent):
     // Tor icon next to onion address in the stacked address group (hidden until populated)
     labelTorIcon = ui->label_tor_icon;
     labelTorIcon->setVisible(false);
+    labelTorIcon->setCursor(Qt::PointingHandCursor);
+    labelTorIcon->installEventFilter(this);
 
     QTimer *timerOnion = new QTimer(this);
     connect(timerOnion, SIGNAL(timeout()), this, SLOT(updateOnionAddress()));
@@ -1373,6 +1378,11 @@ bool TrianglesGUI::eventFilter(QObject *object, QEvent *event)
         }
         return true;
     }
+    if (object == labelTorIcon && event->type() == QEvent::MouseButtonPress)
+    {
+        showTorStatus();
+        return true;
+    }
     if (object == labelI2PAddress && event->type() == QEvent::MouseButtonPress)
     {
         QString addr = labelI2PAddress->text();
@@ -1845,11 +1855,14 @@ void TrianglesGUI::updateOnionAddress()
     // Tor icon in the stacked address group — green when onion present, red when off
     if (hasOnion) {
         labelTorIcon->setStyleSheet("color: #00ff00; font-weight: bold;");
-        labelTorIcon->setToolTip(tr("Tor V3 hidden service active"));
+        labelTorIcon->setToolTip(tr("Tor V3 hidden service active. Click for Tor status."));
         labelTorIcon->setVisible(true);
     } else {
+        const std::string torError = CTorEmbedded::GetInstance()->GetStartupError();
         labelTorIcon->setStyleSheet("color: #e32105; font-weight: bold;");
-        labelTorIcon->setToolTip(tr("Tor V3 hidden service not active"));
+        labelTorIcon->setToolTip(torError.empty()
+            ? tr("Tor V3 hidden service not active. Click for Tor status.")
+            : tr("Tor V3 hidden service not active: %1. Click for Tor status.").arg(QString::fromStdString(torError)));
         labelTorIcon->setVisible(true);
     }
 
@@ -1868,6 +1881,50 @@ void TrianglesGUI::updateOnionAddress()
     labelOnionAddress->setText(QString::fromStdString(onionAddress));
     labelOnionAddress->setToolTip(tr("This wallet's Tor .onion address. Click to copy."));
     labelOnionAddress->setVisible(true);
+}
+
+void TrianglesGUI::showTorStatus()
+{
+    CTorEmbedded *tor = CTorEmbedded::GetInstance();
+    CTorV3Manager *torV3 = CTorV3Manager::GetInstance();
+    std::string onion = torV3 ? torV3->GetWalletOnionAddress() : std::string();
+    if (onion.empty() && tor)
+        onion = tor->GetOnionAddress();
+    const bool running = tor && tor->IsRunning();
+    const bool hasOnion = !onion.empty();
+    const std::string socks = tor ? tor->GetSocksProxy() : std::string();
+    const int hsPort = tor ? tor->GetHiddenServicePort() : 0;
+    const std::string torError = tor ? tor->GetStartupError() : std::string();
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Tor Status"));
+    dlg.setMinimumWidth(560);
+    QVBoxLayout *layout = new QVBoxLayout(&dlg);
+    QFormLayout *form = new QFormLayout;
+    form->addRow(tr("Embedded Tor:"), new QLabel(running ? tr("Running") : tr("Not running")));
+    form->addRow(tr("Hidden service:"), new QLabel(hasOnion ? tr("Active") : tr("Not active")));
+    QLineEdit *onionEdit = new QLineEdit(QString::fromStdString(onion));
+    onionEdit->setReadOnly(true);
+    onionEdit->setPlaceholderText(tr("Not available yet"));
+    form->addRow(tr("Onion address:"), onionEdit);
+    form->addRow(tr("SOCKS5 proxy:"), new QLabel(QString::fromStdString(socks.empty() ? std::string("(not configured)") : socks)));
+    form->addRow(tr("Hidden service port:"), new QLabel(QString::number(hsPort)));
+    form->addRow(tr("Connections:"), new QLabel(clientModel ? QString::number(clientModel->getNumConnections()) : tr("unknown")));
+    if (!torError.empty())
+        form->addRow(tr("Last Tor error:"), new QLabel(QString::fromStdString(torError)));
+    layout->addLayout(form);
+
+    QPushButton *copy = new QPushButton(tr("Copy onion address"), &dlg);
+    copy->setEnabled(hasOnion);
+    connect(copy, &QPushButton::clicked, &dlg, [onionEdit]() {
+        QApplication::clipboard()->setText(onionEdit->text());
+    });
+    layout->addWidget(copy);
+
+    QDialogButtonBox *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dlg);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    layout->addWidget(buttons);
+    dlg.exec();
 }
 
 void TrianglesGUI::updateI2PAddress()
