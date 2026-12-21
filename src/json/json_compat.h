@@ -261,7 +261,7 @@ inline bool read_string(const std::string& s, Value& val) {
     try {
         val.j_ = json_internal::parse(s);
         return true;
-    } catch (const nlohmann::detail::parse_error&) {
+    } catch (const std::exception&) {
         return false;
     }
 }
