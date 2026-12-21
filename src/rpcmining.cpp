@@ -178,7 +178,7 @@ uint256 MineTestBlock(CBlockIndex* parent, bool includeMempool)
     if (!parent || parent->nHeight >= TEST_HEIGHT_LIMIT || fShutdown)
         throw JSONRPCError(RPC_MISC_ERROR, "Fixture height/shutdown limit");
     std::unique_ptr<CBlock> block(includeMempool
-        ? CreateNewBlock(pwalletMain, false)
+        ? CreateNewBlock(pwalletMain.get(), false)
         : new CBlock());
     if (!block)
         throw JSONRPCError(RPC_MISC_ERROR, "Block template failed");
