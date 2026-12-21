@@ -66,7 +66,13 @@ Section "Install"
 
   ; the previous display name ("Cryptographic Triangles") is replaced, not duplicated
   Delete "$SMPROGRAMS\${APPNAME}\${APPNAME}.lnk"
+  ; Both pre-branding installers shared this folder and generic Uninstall.lnk.
+  ; Preserve it while the other edition has a legacy launcher.
+  IfFileExists "$SMPROGRAMS\${APPNAME}\${APPNAME} Wallet.lnk" legacy_shared_done
+  IfFileExists "$SMPROGRAMS\${APPNAME}\tri7d daemon.lnk" legacy_shared_done
+  IfFileExists "$SMPROGRAMS\${APPNAME}\${APPNAME} node (staking).lnk" legacy_shared_done
   Delete "$SMPROGRAMS\${APPNAME}\Uninstall.lnk"
+legacy_shared_done:
   RMDir "$SMPROGRAMS\${APPNAME}"
   Delete "$DESKTOP\${APPNAME}.lnk"
 
@@ -99,7 +105,15 @@ Section "Uninstall"
 
   ; Remove shortcuts (current display name and the previous one)
   RMDir /r "$SMPROGRAMS\${DISPLAYNAME}"
-  RMDir /r "$SMPROGRAMS\${APPNAME}"
+  Delete "$SMPROGRAMS\${APPNAME}\${APPNAME}.lnk"
+  ; Both pre-branding installers shared this folder and generic Uninstall.lnk.
+  ; Preserve it while the other edition has a legacy launcher.
+  IfFileExists "$SMPROGRAMS\${APPNAME}\${APPNAME} Wallet.lnk" legacy_shared_done
+  IfFileExists "$SMPROGRAMS\${APPNAME}\tri7d daemon.lnk" legacy_shared_done
+  IfFileExists "$SMPROGRAMS\${APPNAME}\${APPNAME} node (staking).lnk" legacy_shared_done
+  Delete "$SMPROGRAMS\${APPNAME}\Uninstall.lnk"
+legacy_shared_done:
+  RMDir "$SMPROGRAMS\${APPNAME}"
   Delete "$DESKTOP\${DISPLAYNAME}.lnk"
   Delete "$DESKTOP\${APPNAME}.lnk"
 
