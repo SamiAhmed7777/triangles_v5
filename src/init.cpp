@@ -43,6 +43,7 @@ static bool InitError(const std::string& str);
 static bool InitWarning(const std::string& str);
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <algorithm>
 #include <openssl/crypto.h>
 
@@ -808,6 +809,38 @@ bool AppInit2()
     nDerivationMethodIndex = 0;
 
     fTestNet = GetBoolArg("-testnet");
+#ifdef TRI_ISOLATED_TESTNET
+    // Test builds cannot start on mainnet or use a normal datadir.
+    if (!fTestNet || !GetBoolArg("-isolatedtestnet", false) || !mapArgs.count("-datadir"))
+        return InitError("Test-only daemon requires -testnet=1 -isolatedtestnet=1 -datadir=<disposable directory>");
+    {
+        const fs::path marker = GetDataDir(false) / ".tri-isolated-testnet";
+        if (fs::is_symlink(marker) || !fs::is_regular_file(marker))
+            return InitError("Missing isolated testnet data directory marker");
+        std::ifstream stream(marker, std::ios::binary);
+        std::string contents((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+        if (contents != "TRI_ISOLATED_TESTNET_V1\n")
+            return InitError("Invalid isolated testnet data directory marker");
+    }
+    if (GetBoolArg("-listen", false) || GetBoolArg("-bootstrap", false) ||
+        GetBoolArg("-snapshot", false) || GetBoolArg("-staking", false) ||
+        mapArgs.count("-loadblock") || mapArgs.count("-connect") ||
+        mapArgs.count("-addnode") || mapArgs.count("-seednode") ||
+        mapArgs.count("-externalip") || mapArgs.count("-bind"))
+        return InitError("Peer, staking, and bootstrap options are forbidden in the isolated test daemon");
+    SoftSetBoolArg("-listen", false);
+    SoftSetBoolArg("-staking", false);
+    SoftSetBoolArg("-snapshot", false);
+    SoftSetBoolArg("-nosmsg", true);
+    SoftSetBoolArg("-irc", false);
+    if (fs::exists(GetDataDir() / "bootstrap.dat") ||
+        fs::exists(GetDataDir() / "utxo-snapshot.bin") ||
+        fs::is_symlink(GetDataDir()))
+        return InitError("Imported chain or linked test data directory is forbidden");
+#else
+    if (GetBoolArg("-isolatedtestnet", false))
+        return InitError("This binary was not built with ENABLE_ISOLATED_TESTNET");
+#endif
     if (fTestNet) {
         SoftSetBoolArg("-irc", true);
     }
@@ -1832,6 +1865,7 @@ bool AppInit2()
     }
 
     // ********************************************************* Step 8.5: start Tor and initialize V3 identity
+#ifndef TRI_ISOLATED_TESTNET
     {
         uiInterface.InitMessage(_("Starting Tor..."));
         printf("Starting Tor process...\n");
@@ -2058,6 +2092,7 @@ bool AppInit2()
         }
     }
 
+#endif // TRI_ISOLATED_TESTNET
     // ********************************************************* Step 9: import blocks
 
     if (mapArgs.count("-loadblock"))
@@ -2147,8 +2182,12 @@ bool AppInit2()
     printf("mapWallet.size() = %" PRIszu "\n",       pwalletMain->mapWallet.size());
     printf("mapAddressBook.size() = %" PRIszu "\n",  pwalletMain->mapAddressBook.size());
 
+#ifndef TRI_ISOLATED_TESTNET
     if (!NewThread(StartNode, nullptr))
         return InitError(_("Error: could not start node"));
+#else
+    printf("ISOLATED TEST DAEMON: P2P, Tor and I2P not started\n");
+#endif
 
     if (fServer && !NewThread(ThreadRPCServer, nullptr))
         return InitError(_("Error: could not start the RPC server"));
