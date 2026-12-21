@@ -198,7 +198,7 @@ OptionsDialog::OptionsDialog(QWidget *parent) :
     ui->proxyIp->setEnabled(false);
     ui->proxyPort->setEnabled(false);
     ui->proxyPort->setValidator(new QIntValidator(1, 65535, this));
-    ui->connectSocks->setText(tr("&Use built-in Tor (SOCKS5):"));
+    ui->connectSocks->setText(tr("&Use Tor (SOCKS5; built-in default):"));
 
     ui->socksVersion->setEnabled(false);
     ui->socksVersion->addItem("5", 5);
@@ -456,7 +456,7 @@ void OptionsDialog::applyTorDefaults(bool enabled)
     if (ui->proxyIp->text().trimmed().isEmpty())
         ui->proxyIp->setText("127.0.0.1");
     const QString port = ui->proxyPort->text().trimmed();
-    if (port.isEmpty() || port == "9050")
+    if (port.isEmpty())
         ui->proxyPort->setText(QString::number(CTorEmbedded::DEFAULT_SOCKS_PORT));
     if (ui->socksVersion->currentData().toInt() != 4)
         ui->socksVersion->setCurrentIndex(ui->socksVersion->findData(5));

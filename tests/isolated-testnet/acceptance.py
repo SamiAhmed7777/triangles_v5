@@ -50,6 +50,14 @@ def run(binary):
                 raise RuntimeError(f"{method}: {payload['error']}")
             return payload["result"]
 
+        def rejected(code, method, *params):
+            try:
+                rpc(method, *params)
+            except RuntimeError as error:
+                assert f"'code': {code}," in str(error), error
+            else:
+                raise AssertionError(f"{method} unexpectedly accepted request")
+
         log = (root / "daemon.log").open("w+")
         proc = None
         def start():
@@ -81,6 +89,10 @@ def run(binary):
             proc = None
         try:
             assert start()["blocks"] == 0
+            rejected(-32601, "getoutpointsnapshot")
+            stop()
+            config.append("-rpcoutpointsnapshot=1")
+            assert start()["blocks"] == 0
             hashes = rpc("testnetgenerate", 24)
             assert len(set(hashes)) == 24 and rpc("getblockcount") == 24
             assert rpc("getbestblockhash") == hashes[-1]
@@ -88,7 +100,35 @@ def run(binary):
             address = rpc("getnewaddress")
             txid = rpc("sendtoaddress", address, 0.25)
             assert len(txid) == 64
+            tip = hashes[-1]
+            tx = rpc("getrawtransaction", txid, 1)
+            source = tx["vin"][0]
+            parent = f"{source['txid']}:{source['vout']}"
+            snapshot = rpc("getoutpointsnapshot", [parent], 999, tip)
+            assert snapshot["chain"] == "test" and snapshot["bestBlock"] == tip
+            assert len(snapshot["inputs"]) == 1
+            assert snapshot["inputs"][0]["outpoint"] == parent
+            assert snapshot["inputs"][0]["unspent"] is True and snapshot["inputs"][0]["pendingSpend"] is True
+            assert snapshot["inputs"][0]["coinbase"] is True
+            assert int(snapshot["minFeeAtoms"]) > 0
+            assert int(rpc("getoutpointsnapshot", [parent], 1000, tip)["minFeeAtoms"]) == 2 * int(snapshot["minFeeAtoms"])
+            rejected(-8, "getoutpointsnapshot", [parent, parent], 999, tip)
+            rejected(-8, "getoutpointsnapshot", [parent], 2501, tip)
+            rejected(-8, "getoutpointsnapshot", [parent], 999, hashes[-2])
+            rejected(-8, "getoutpointsnapshot", [source["txid"] + ":4294967295"], 999, tip)
+
             payment_hash = rpc("testnetgenerate", 1)[0]
+            rejected(-5, "getoutpointsnapshot", [parent], 999, payment_hash)
+            # getrawtransaction's verbose output includes destination and amount.
+            dest = next(output for output in tx["vout"] if output["value"] == 0.25
+                        and address in output["scriptPubKey"].get("addresses", []))
+            outpoint = f"{txid}:{dest['n']}"
+            confirmed = rpc("getoutpointsnapshot", [outpoint], 999, payment_hash)["inputs"][0]
+            assert confirmed["atoms"] == "250000" and confirmed["confirmations"] == 1
+            assert confirmed["outpoint"] == outpoint and confirmed["unspent"] is True
+            assert confirmed["pendingSpend"] is False and confirmed["coinbase"] is False and confirmed["coinstake"] is False
+            assert len(confirmed["script"]) == 50
+            print("PASS: optional read-only outpoint RPC, pending spend, spent and confirmed output, stale-tip and fee bounds")
             assert rpc("gettransaction", txid)["confirmations"] == 1
             rpc("testnetgenerate", 2)
             assert rpc("gettransaction", txid)["confirmations"] >= 3
@@ -98,6 +138,7 @@ def run(binary):
             fork = rpc("testnetfork", 3)
             assert rpc("getbestblockhash") == fork[-1]
             assert rpc("getblockhash", 25) != payment_hash
+            rejected(-5, "getoutpointsnapshot", [outpoint], 999, fork[-1])
             assert rpc("gettransaction", txid)["confirmations"] <= 0
             rpc("testnetgenerate", 3)
             assert rpc("gettransaction", txid)["confirmations"] >= 1

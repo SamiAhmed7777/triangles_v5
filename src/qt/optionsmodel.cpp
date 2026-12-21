@@ -112,14 +112,20 @@ QVariant OptionsModel::data(const QModelIndex & index, int role) const
             if (GetProxy(NET_IPV4, proxy))
                 return QVariant(QString::fromStdString(proxy.first.ToStringIP()));
             else
-                return QVariant(QString::fromStdString("127.0.0.1"));
+                {
+                CService configured(settings.value("addrProxy", QString::fromStdString(DefaultTorProxy())).toString().toStdString());
+                return QVariant(QString::fromStdString(configured.IsValid() ? configured.ToStringIP() : "127.0.0.1"));
+            }
         }
         case ProxyPort: {
             proxyType proxy;
             if (GetProxy(NET_IPV4, proxy))
                 return QVariant(proxy.first.GetPort());
             else
-                return QVariant(CTorEmbedded::DEFAULT_SOCKS_PORT);
+                {
+                CService configured(settings.value("addrProxy", QString::fromStdString(DefaultTorProxy())).toString().toStdString());
+                return QVariant(configured.IsValid() ? configured.GetPort() : CTorEmbedded::DEFAULT_SOCKS_PORT);
+            }
         }
         case ProxySocksVersion:
             return settings.value("nSocksVersion", 5);

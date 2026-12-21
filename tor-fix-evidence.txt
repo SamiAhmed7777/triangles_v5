@@ -1,0 +1,178 @@
+Build and test evidence for the classic-wallet Tor persistence fix.
+
+All paths below are RELATIVE to the repository root (the directory that
+contains CMakeLists.txt). Reproduce with:
+
+=== 1. BUILD ===
+$ cd build
+$ cmake .
+$ cmake --build . --target test_triangles -j$(nproc)
+Result: builds clean, no errors, no new warnings.
+
+=== 2. THE TOR TESTS (the ones this change adds) ===
+$ cd ..                       # the repository root
+$ ./build/bin/test_triangles --run_test=tor_embedded_startup_tests
+Running 14 test cases...
+
+*** No errors detected
+
+IMPORTANT: the suite must be run from the REPOSITORY ROOT. Run from build/
+it reports 8 failures, all in walletaddr_interop_tests, with
+"cannot open src/test/walletaddr-interop-vectors.json (run the suite from
+the repository root)". That is a pre-existing path assumption in that
+suite, not a regression from this change - the same 8 failures occur on
+the unmodified tree.
+
+The 14 cases, in src/test/tor_embedded_startup_tests.cpp:
+  1. state_file_is_not_treated_as_corrupt
+     - a regular `state` FILE (what modern tor writes) survives the startup
+       repair with its content EXACTLY equal to what was written
+       (BOOST_CHECK_EQUAL against the literal, not a substring search).
+  2. repeated_launches_do_not_accumulate_quarantines
+     - 20 consecutive repairs create zero `state.corrupt-*` and zero
+       `state.legacy-dir-*` files.
+  3. legacy_state_directory_is_migrated
+     - the genuinely legacy `state/` DIRECTORY is still migrated away.
+  4. data_directory_path_is_absolute_and_not_mixed_separator
+     - the data dir is absolute and never mixes '/' and '\'. The assertion
+       is "not mixed", NOT "no backslash", because path::string() renders
+       with the NATIVE separator (backslash on Windows, forward slash on
+       Linux) - the earlier "no backslash" form would have failed on
+       Windows.
+  5. production_argv_omits_avoid_disk_writes
+     - the PRODUCTION argv (BuildEmbeddedTorArgv, the exact call
+       CTorEmbedded::Start makes) carries no --AvoidDiskWrites.
+  6. production_argv_without_hidden_service
+     - the hidden-service flags are absent when the service is disabled,
+       and --AvoidDiskWrites is still absent.
+  7. external_path_generates_a_correct_torrc
+     - the REAL generated torrc (via CTorProcess::WriteTorrcForTest) has a
+       normalised absolute DataDirectory, exactly ONE "tor_data" path
+       component, no AvoidDiskWrites, and still has SocksPort 19099 and
+       HiddenServiceVersion 3.
+  8. external_torrc_without_hidden_service
+     - the real torrc omits HiddenServiceDir, omits AvoidDiskWrites, and
+       includes ClientOnly 1 (which IS correct for a pure proxy).
+  9. failed_migration_preserves_the_legacy_directory
+     - the failure branch is forced deterministically via the injected
+       rename (RepairLegacyTorStateLayoutImpl). The legacy directory AND
+       its exact content survive, and a pre-existing quarantine is
+       untouched.
+ 10. repeated_migrations_use_distinct_quarantine_names
+     - three migrations in the same second produce three distinct
+       quarantines; none is overwritten.
+ 11. fallback_and_embedded_agree_on_the_tor_data_dir
+     - exercises the PRODUCTION seam CTorProcess::DeriveTorDataDirForTest
+       (the exact call CTorProcess::Start makes) plus the real writer, and
+       asserts the torrc lands in wallet/tor_data with exactly ONE
+       "tor_data" PATH COMPONENT - not wallet/tor_data/tor_data.
+ 12. external_path_creates_owner_only_directories
+     - the external path creates the hidden-service dir and the tor data
+       dir with no group/other permission bits (Tor rejects permissive
+       hidden service dirs with "Permissions on directory ... are too
+       permissive" and exits -1).
+ 13. existing_quarantine_file_is_never_truncated
+     - a pre-existing quarantine FILE with known content must survive a
+       migration byte-identical. The reservation is an atomic exclusive
+       create (open with O_CREAT|O_EXCL on POSIX, CreateFile with
+       CREATE_NEW on Windows), so an incumbent quarantine is never
+       truncated and never deleted; the migration picks a different name.
+ 14. torrc_failure_reports_a_specific_error
+     - the failure is forced deterministically (the tor_data directory is
+       replaced by a file of the same name, so creating the directory fails
+       for every user including root). The write must fail AND
+       lastError must name the cause ("Tor data directory"), not be empty
+       and not be a vague "failed to write configuration".
+
+=== 3. THE FULL SUITE (no regressions) ===
+$ cd ..                       # the repository root
+$ ./build/bin/test_triangles
+Running 347 test cases...
+
+*** No errors detected
+
+=== 4. THE BASELINE FOR THAT CLAIM ===
+On the unmodified tree (this change's test file removed), from the
+repository root:
+$ ./build/bin/test_triangles
+Running 333 test cases...
+*** No errors detected
+
+333 before, 347 after: the 14 new cases are the difference, and the
+pre-existing suite is unchanged. Both figures were produced by the
+commands above on this tree.
+
+=== WHAT THE FIX CHANGES (the defects) ===
+
+(a) --AvoidDiskWrites 1 was passed to the embedded tor (argv) and written
+    into the generated torrc. Tor's own source gates circuitstats writes
+    on it:
+      src/tor/tor-src/src/core/or/circuitstats.c:774
+        if (!unit_tests && !get_options()->AvoidDiskWrites)
+      src/tor/tor-src/src/core/or/circuitstats.c:950
+        if (!get_options()->AvoidDiskWrites)
+    With it set, tor does not write its circuit stats to the state file.
+    The flag is now absent from both the argv and the torrc.
+
+(b) The startup repair quarantined `state` whenever it was a regular
+    FILE. Modern tor (>= 0.4.9) keeps its state in a regular FILE - the
+    wallet's own torrc comment says so:
+      "Use the tor_data directory itself as DataDirectory so that Tor
+       creates its internal 'state' FILE at <tor_data>/state. Older
+       wallet builds erroneously created a subdirectory called 'state'"
+    So the old check deleted the VALID state on every launch and kept
+    only the broken legacy directory - which is how a data dir ends up
+    full of `state.corrupt-*` quarantines. Only a `state` DIRECTORY is
+    legacy now, and only that is migrated.
+
+(c) The data dir was passed as "E:/Coins/TRI\tor_data" - a mixed
+    separator. Tor warns about such paths and resolves them against the
+    CWD, which is not the data dir when the GUI is launched from
+    elsewhere. All three paths (embedded argv, generated torrc, fallback)
+    now use the same NormaliseTorDataDir, and the fallback passes the
+    WALLET dir so the tor dir is derived exactly once.
+
+(d) The embedded Stop() path called pthread_join() on the native handle
+    and then detach() on the same std::thread. pthread_join consumes the
+    joinable state, so the detach() operated on a non-joinable
+    std::thread - undefined behaviour. It now uses std::thread::join().
+
+(e) The filesystem calls in both startup paths used the throwing
+    overloads. They now use the std::error_code overloads and report a
+    clear startup error instead of terminating the wallet.
+
+(f) Every filesystem failure in WriteTorrc now sets lastError with the
+    SPECIFIC cause (which directory, which permission, what the OS error
+    was), and Start() no longer overwrites that message with a vague
+    "Failed to write Tor configuration". The operator-visible
+    GetStartupError() therefore says what actually went wrong.
+
+(g) The quarantine name is reserved with an ATOMIC EXCLUSIVE create
+    (open O_CREAT|O_EXCL / CreateFile CREATE_NEW), not an existence check
+    followed by a rename. POSIX rename() REPLACES an existing destination,
+    and a truncating ofstream would destroy an incumbent quarantine's
+    bytes - both are now avoided.
+
+(h) Every filesystem call in the two startup paths uses the
+    std::error_code overloads, and a legacy-state migration failure is
+    propagated into the startup lastError with its reason, so the
+    operator sees what actually went wrong.
+
+=== EXTERNAL CLAIMS (NOT VERIFIED FROM THIS ARTIFACT) ===
+The following were observed on the operator's Windows machine and are
+NOT verifiable from this repository. They are recorded here as the
+motivating symptom, not as proof of the fix:
+
+  - the classic wallet's data dir held 48 `state.corrupt-*` files.
+  - the wallet's debug.log showed, repeatedly:
+        SOCKS5 connecting <peer>.onion
+        ERROR: Error reading proxy response
+        HTTPS seed fetch: cannot connect to seeds.cryptographic-triangles.org through Tor proxy
+        ThreadOnionSeed: EMERGENCY - 0 outbound peers, re-seeding immediately!
+    while a separate tor instance on the same machine worked normally.
+  - the wallet's embedded tor did not open its SOCKS port.
+
+The new binary has NOT been deployed to that machine - the Windows GUI is
+built by CI (MSYS2 UCRT64), and this change is the source fix that
+deployment will carry. Runtime confirmation of the fix therefore comes
+after the CI build lands, not from this artifact.

@@ -1835,11 +1835,14 @@ void TrianglesGUI::detectShutdown()
 
 void TrianglesGUI::updateOnionAddress()
 {
-    std::string onionAddress = CTorV3Manager::GetInstance()->GetWalletOnionAddress();
-    if (onionAddress.empty())
-        onionAddress = CTorEmbedded::GetInstance()->GetOnionAddress();
-
-    bool hasOnion = !onionAddress.empty();
+    const auto status = CTorEmbedded::GetInstance()->GetStatus();
+    std::string onionAddress;
+    if (status.running && status.hiddenServiceEnabled) {
+        onionAddress = CTorV3Manager::GetInstance()->GetWalletOnionAddress();
+        if (onionAddress.empty())
+            onionAddress = status.onionHostname;
+    }
+    const bool hasOnion = !onionAddress.empty();
 
     // V3 indicator — green when active, red when not
     if (hasOnion) {
@@ -1855,10 +1858,10 @@ void TrianglesGUI::updateOnionAddress()
     // Tor icon in the stacked address group — green when onion present, red when off
     if (hasOnion) {
         labelTorIcon->setStyleSheet("color: #00ff00; font-weight: bold;");
-        labelTorIcon->setToolTip(tr("Tor V3 hidden service active. Click for Tor status."));
+        labelTorIcon->setToolTip(tr("Tor V3 onion address available. Click for Tor status."));
         labelTorIcon->setVisible(true);
     } else {
-        const std::string torError = CTorEmbedded::GetInstance()->GetStartupError();
+        const auto& torError = status.lastError;
         labelTorIcon->setStyleSheet("color: #e32105; font-weight: bold;");
         labelTorIcon->setToolTip(torError.empty()
             ? tr("Tor V3 hidden service not active. Click for Tor status.")
@@ -1885,33 +1888,35 @@ void TrianglesGUI::updateOnionAddress()
 
 void TrianglesGUI::showTorStatus()
 {
-    CTorEmbedded *tor = CTorEmbedded::GetInstance();
-    CTorV3Manager *torV3 = CTorV3Manager::GetInstance();
-    std::string onion = torV3 ? torV3->GetWalletOnionAddress() : std::string();
-    if (onion.empty() && tor)
-        onion = tor->GetOnionAddress();
-    const bool running = tor && tor->IsRunning();
-    const bool hasOnion = !onion.empty();
-    const std::string socks = tor ? tor->GetSocksProxy() : std::string();
-    const int hsPort = tor ? tor->GetHiddenServicePort() : 0;
-    const std::string torError = tor ? tor->GetStartupError() : std::string();
+    updateOnionAddress();
+    const auto status = CTorEmbedded::GetInstance()->GetStatus();
+    QString onion;
+    if (status.running && status.hiddenServiceEnabled && labelOnionAddress->isVisible())
+        onion = labelOnionAddress->text();
+    const bool hasOnion = !onion.isEmpty();
 
     QDialog dlg(this);
     dlg.setWindowTitle(tr("Tor Status"));
     dlg.setMinimumWidth(560);
     QVBoxLayout *layout = new QVBoxLayout(&dlg);
     QFormLayout *form = new QFormLayout;
-    form->addRow(tr("Embedded Tor:"), new QLabel(running ? tr("Running") : tr("Not running")));
-    form->addRow(tr("Hidden service:"), new QLabel(hasOnion ? tr("Active") : tr("Not active")));
-    QLineEdit *onionEdit = new QLineEdit(QString::fromStdString(onion));
+    form->addRow(tr("Embedded Tor:"), new QLabel(status.running ? tr("Running") : tr("Not running")));
+    form->addRow(tr("Hidden service:"), new QLabel(!status.running ? tr("Unavailable: Tor is stopped")
+        : !status.hiddenServiceEnabled ? tr("Disabled")
+        : hasOnion ? tr("Address available (reachability not checked)") : tr("No address shown")));
+    QLineEdit *onionEdit = new QLineEdit(onion);
     onionEdit->setReadOnly(true);
     onionEdit->setPlaceholderText(tr("Not available yet"));
     form->addRow(tr("Onion address:"), onionEdit);
-    form->addRow(tr("SOCKS5 proxy:"), new QLabel(QString::fromStdString(socks.empty() ? std::string("(not configured)") : socks)));
-    form->addRow(tr("Hidden service port:"), new QLabel(QString::number(hsPort)));
+    form->addRow(tr("SOCKS5 proxy:"), new QLabel(status.running ? QString("127.0.0.1:%1").arg(status.socksPort) : tr("Unavailable")));
+    form->addRow(tr("Hidden service port:"), new QLabel(status.hiddenServiceEnabled ? QString::number(status.hiddenServicePort) : tr("Disabled")));
     form->addRow(tr("Connections:"), new QLabel(clientModel ? QString::number(clientModel->getNumConnections()) : tr("unknown")));
-    if (!torError.empty())
-        form->addRow(tr("Last Tor error:"), new QLabel(QString::fromStdString(torError)));
+    if (!status.lastError.empty()) {
+        auto *error = new QLabel(QString::fromStdString(status.lastError));
+        error->setTextFormat(Qt::PlainText);
+        error->setWordWrap(true);
+        form->addRow(tr("Last Tor error:"), error);
+    }
     layout->addLayout(form);
 
     QPushButton *copy = new QPushButton(tr("Copy onion address"), &dlg);
