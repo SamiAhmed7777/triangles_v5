@@ -12,7 +12,7 @@
 #include <utility>
 
 namespace tri_market {
-constexpr int maxSnapshotBytes = 16 * 1024;
+constexpr int maxSnapshotBytes = 4096;
 
 inline bool readInteger(const QJsonValue& value, int64_t& output)
 {
@@ -37,7 +37,7 @@ inline bool parseSnapshot(const QByteArray& bytes, std::string_view network,
     if (error.error != QJsonParseError::NoError || !document.isObject())
         return false;
     const QJsonObject root = document.object();
-    if (!root.value("version").isString() || !root.value("network").isString()
+    if (root.size() != 4 || !root.value("version").isString() || !root.value("network").isString()
         || !root.value("quotes").isObject())
         return false;
     Snapshot candidate;
@@ -50,7 +50,7 @@ inline bool parseSnapshot(const QByteArray& bytes, std::string_view network,
         if (!it.value().isObject())
             return false;
         const QJsonObject fields = it.value().toObject();
-        if (!fields.value("price").isString() || !fields.value("source").isString())
+        if (fields.size() != 3 || !fields.value("price").isString() || !fields.value("source").isString())
             return false;
         Quote quote;
         quote.price = fields.value("price").toString().toStdString();

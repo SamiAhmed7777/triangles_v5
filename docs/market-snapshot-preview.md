@@ -34,7 +34,7 @@ reported trades; reported settlement quotes have 1–1,000,000 claimed trades.
 Neither source label implies independent chain validation. A snapshot's
 claims may be fabricated or reflect low liquidity, even if current.
 No conversion estimates are generated from unavailable pairs, and USDT
-is not labeled USD. The importer accepts up to 16 KiB per file.
+is not labeled USD. The importer accepts up to 4 KiB per file.
 
 The preview is deliberately not a consensus or transactional feature.
 Do not use imported prices automatically as payment quotes or settlement

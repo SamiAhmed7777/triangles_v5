@@ -9,12 +9,21 @@ using namespace tri_market;
 
 int main()
 {
-    constexpr int64_t now = 1797750000;
-    const QByteArray json = R"({"version":"TRI-MARKET/1","network":"mainnet","asOf":1797750000,"quotes":{"BTC":{"price":"0.00000001","source":"reference","tradeCount":0},"ETH":{"price":"0.00003571","source":"reported-settlement","tradeCount":2}}})";
+    constexpr int64_t now = 1800000000;
+    const QByteArray json = R"({"version":"TRI-MARKET/1","network":"mainnet","asOf":1800000000,"quotes":{"BTC":{"price":"0.00000001","source":"reference","tradeCount":0},"ETH":{"price":"0.000035710000000001","source":"reported-settlement","tradeCount":2}}})";
     Snapshot parsed;
     CHECK(parseSnapshot(json, "mainnet", now, parsed));
     CHECK(parsed.quotes.at("BTC").price == "0.00000001");
     CHECK(parsed.quotes.count("USDT") == 0);
+    CHECK(parsed.quotes.at("ETH").price == "0.000035710000000001");
+    CHECK(!parseSnapshot(json, "mainnet", 0, parsed));
+    CHECK(!parseSnapshot(json, "mainnet", maxSafeInteger + 1, parsed));
+    QByteArray extra = json;
+    extra.replace("{\"version\"", "{\"extra\":true,\"version\"");
+    CHECK(!parseSnapshot(extra, "mainnet", now, parsed));
+    extra = json;
+    extra.replace("{\"price\"", "{\"extra\":true,\"price\"");
+    CHECK(!parseSnapshot(extra, "mainnet", now, parsed));
     CHECK(parseSnapshot(json, "mainnet", now + 3601, parsed));
     CHECK(status(parsed, "mainnet", now + 3601) == Status::Stale);
     CHECK(!parseSnapshot(json, "testnet", now, parsed));
@@ -28,7 +37,7 @@ int main()
         CHECK(!parseSnapshot(invalid, "mainnet", now, parsed));
     }
     QByteArray invalid = json;
-    invalid.replace("1797750000", "1797750000.5");
+    invalid.replace("1800000000", "1800000000.5");
     CHECK(!parseSnapshot(invalid, "mainnet", now, parsed));
     invalid = json;
     invalid.replace("\"tradeCount\":2", "\"tradeCount\":1000001");
