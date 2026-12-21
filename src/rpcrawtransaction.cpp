@@ -3,6 +3,9 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <algorithm>
+#include <set>
+
 #include "base58.h"
 #include "trianglesrpc.h"
 #include "txdb.h"
@@ -508,6 +511,91 @@ Value signrawtransaction(const Array& params, bool fHelp)
     result.push_back(Pair("hex", HexStr(ssTx.begin(), ssTx.end())));
     result.push_back(Pair("complete", fComplete));
 
+    return result;
+}
+
+// This is a view of confirmed inputs plus local mempool conflicts, not a
+// transaction admission, readiness, or maturity check. Submission can still fail.
+Value getoutpointsnapshot(const Array& params, bool fHelp)
+{
+    if (fHelp)
+        throw runtime_error(
+            "getoutpointsnapshot [\"txid:vout\",...] <tx bytes> <expected tip>\n"
+            "Read confirmed outputs and local pending spends; disabled by default.");
+    if (!GetBoolArg("-rpcoutpointsnapshot", false))
+        throw JSONRPCError(RPC_METHOD_NOT_FOUND, "Method not found");
+    if (params.size() != 3)
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Expected outpoints, transaction size, and tip");
+    RPCTypeCheck(params, {array_type, int_type, str_type});
+    const Array& refs = params[0].get_array();
+    const int64_t bytes = params[1].get_int64();
+    const string tip = params[2].get_str();
+    const auto canonicalHash = [](const string& hex) {
+        return hex.size() == 64 && hex.find_first_not_of("0123456789abcdef") == string::npos
+            && hex != string(64, '0');
+    };
+    if (refs.empty() || refs.size() > 16 || bytes < 1 || bytes > 2500 || !canonicalHash(tip))
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid snapshot bounds or tip");
+
+    vector<COutPoint> points;
+    set<COutPoint> unique;
+    for (const Value& ref : refs)
+    {
+        if (ref.type() != str_type)
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid outpoint");
+        const string text = ref.get_str();
+        if (text.size() < 66 || text.size() > 75 || text[64] != ':' || !canonicalHash(text.substr(0, 64)))
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid outpoint");
+        const string index = text.substr(65);
+        if (index.find_first_not_of("0123456789") != string::npos || (index.size() > 1 && index[0] == '0'))
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid output index");
+        uint64_t n = 0;
+        for (char digit : index)
+            n = n * 10 + (digit - '0');
+        if (n >= 0xffffffffULL)
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Output index out of range");
+        COutPoint point(uint256(text.substr(0, 64)), static_cast<unsigned int>(n));
+        if (!unique.insert(point).second)
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Duplicate outpoint");
+        points.push_back(point);
+    }
+
+    LOCK(cs_main);
+    if (pindexBest == nullptr || pindexBest->GetBlockHash().GetHex() != tip)
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Snapshot tip not current");
+    if (IsInitialBlockDownload())
+        throw JSONRPCError(RPC_CLIENT_IN_INITIAL_DOWNLOAD, "Chain download is incomplete");
+    auto db = MakeChainDB("r");
+    LOCK(mempool.cs);
+    Array inputs;
+    for (size_t i = 0; i < points.size(); ++i)
+    {
+        const COutPoint& point = points[i];
+        CUtxoEntry coin;
+        if (!db->ReadUtxo(point.hash, point.n, coin) || coin.IsNull() ||
+            coin.nHeight < 0 || coin.nHeight > pindexBest->nHeight || !MoneyRange(coin.nValue))
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Confirmed output unavailable");
+        Object input;
+        input.push_back(Pair("outpoint", refs[i].get_str()));
+        input.push_back(Pair("script", HexStr(coin.scriptPubKey.begin(), coin.scriptPubKey.end())));
+        input.push_back(Pair("atoms", std::to_string(coin.nValue)));
+        input.push_back(Pair("unspent", true));
+        input.push_back(Pair("pendingSpend", mempool.mapNextTx.count(point) != 0));
+        input.push_back(Pair("coinbase", coin.fCoinBase));
+        input.push_back(Pair("coinstake", coin.fCoinStake));
+        input.push_back(Pair("confirmations", int64_t(pindexBest->nHeight) - coin.nHeight + 1));
+        inputs.push_back(input);
+    }
+
+    // Mirror CTxMemPool::accept and ConnectInputs rather than giving a fee estimate.
+    const CTransaction sample;
+    const auto minFee = std::max(sample.GetMinFee(),
+                                 sample.GetMinFee(1000, GetMinFeeMode::Relay, static_cast<unsigned int>(bytes)));
+    Object result;
+    result.push_back(Pair("chain", string(fTestNet ? "test" : "main")));
+    result.push_back(Pair("bestBlock", tip));
+    result.push_back(Pair("minFeeAtoms", std::to_string(minFee)));
+    result.push_back(Pair("inputs", inputs));
     return result;
 }
 
