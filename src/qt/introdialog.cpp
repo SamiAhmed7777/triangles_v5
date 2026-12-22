@@ -52,7 +52,7 @@ static std::string pathToUtf8String(const fs::path& p)
 IntroDialog::IntroDialog(QWidget *parent) :
     QDialog(parent)
 {
-    setWindowTitle("Triangles");
+    setWindowTitle("Cryptographic Triangles Classic");
     setMinimumWidth(520);
 
     // Match existing Triangles dark theme
@@ -285,7 +285,7 @@ bool IntroDialog::pickDataDirectory()
     else if (!settings.value("bootstrapDontAsk", false).toBool())
     {
         QMessageBox msgBox;
-        msgBox.setWindowTitle("Triangles");
+        msgBox.setWindowTitle("Cryptographic Triangles Classic");
         msgBox.setText(
             "Would you like to download the latest blockchain snapshot?\n\n"
             "This will download the blockchain data from the Triangles network "
@@ -438,7 +438,7 @@ bool IntroDialog::pickDataDirectory()
 
         QProgressDialog progress("Downloading blockchain snapshot...", "Cancel",
                                  0, 100, 0);
-        progress.setWindowTitle("Triangles - Bootstrap");
+        progress.setWindowTitle("Cryptographic Triangles Classic - Bootstrap");
         progress.setWindowModality(Qt::ApplicationModal);
         progress.setMinimumDuration(0);
         progress.setValue(0);
@@ -583,7 +583,7 @@ bool IntroDialog::migrateDataDirectory(const QString& oldPath, const QString& ne
 
     // Show progress dialog
     QProgressDialog progress("Moving data directory...", QString(), 0, 0, 0);
-    progress.setWindowTitle("Triangles - Data Migration");
+    progress.setWindowTitle("Cryptographic Triangles Classic - Data Migration");
     progress.setWindowModality(Qt::ApplicationModal);
     progress.setMinimumDuration(0);
     progress.setCancelButton(0);

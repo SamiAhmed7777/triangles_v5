@@ -19,13 +19,13 @@ BEGIN
         BLOCK "040904E4" // U.S. English - multilingual (hex)
         BEGIN
             VALUE "CompanyName",        "Cryptographic Triangles"
-            VALUE "FileDescription",    "Cryptographic Triangles Qt Wallet"
+            VALUE "FileDescription",    "Cryptographic Triangles Classic Qt Wallet"
             VALUE "FileVersion",        VER_FILEVERSION_STR
             VALUE "InternalName",       "triangles-qt"
             VALUE "LegalCopyright",     "2014-2026 Cryptographic Triangles Team, 2012-2015 PPCoin developers, 2009-2015 The Bitcoin developers"
             VALUE "LegalTrademarks1",   "Distributed under the MIT/X11 software license, see the accompanying file COPYING or http://www.opensource.org/licenses/mit-license.php."
             VALUE "OriginalFilename",   "triangles-qt.exe"
-            VALUE "ProductName",        "Cryptographic Triangles"
+            VALUE "ProductName",        "Cryptographic Triangles Classic"
             VALUE "ProductVersion",     VER_PRODUCTVERSION_STR
         END
     END

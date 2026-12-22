@@ -100,6 +100,9 @@ public:
         std::string lastError;
     };
 
+    // Default for the wallet's built-in Tor SOCKS listener.
+    static constexpr int DEFAULT_SOCKS_PORT = 19099;
+
     static CTorEmbedded* GetInstance();
     Status GetStatus() const;
 
@@ -107,7 +110,7 @@ public:
     ~CTorEmbedded();
 
     // Start Tor in a background thread (blocks that thread until shutdown)
-    bool Start(int socksPort = 19099, int hsPort = 24112, bool enableHiddenService = true);
+    bool Start(int socksPort = DEFAULT_SOCKS_PORT, int hsPort = 24112, bool enableHiddenService = true);
 
     // Request Tor to shut down and join the background thread (with timeout).
     // Safe to call multiple times.

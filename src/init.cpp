@@ -1161,7 +1161,7 @@ bool AppInit2()
 
     // Tor proxy: always configured for .onion connectivity
     CService addrOnion;
-    unsigned short const onion_port = static_cast<unsigned short>(GetArg("-torsocks", 19099));
+    unsigned short const onion_port = static_cast<unsigned short>(GetArg("-torsocks", CTorEmbedded::DEFAULT_SOCKS_PORT));
 
     if (mapArgs.count("-tor") && mapArgs["-tor"] != "0") {
         addrOnion = CService(mapArgs["-tor"], onion_port);
