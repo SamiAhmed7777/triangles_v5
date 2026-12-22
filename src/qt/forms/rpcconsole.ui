@@ -426,7 +426,7 @@
    </palette>
   </property>
   <property name="windowTitle">
-   <string>Triangles - Debug window</string>
+   <string>Cryptographic Triangles Classic - Debug window</string>
   </property>
   <property name="styleSheet">
    <string notr="true">color: #e32105;
@@ -1010,7 +1010,7 @@ QPushButton:!enabled {
           <item row="17" column="0">
            <widget class="QPushButton" name="showCLOptionsButton">
             <property name="toolTip">
-             <string>Show the Triangles-Qt help message to get a list with possible Triangles command-line options.</string>
+             <string>Show the Cryptographic Triangles Classic help message to get a list with possible Triangles command-line options.</string>
             </property>
             <property name="styleSheet">
              <string notr="true">QPushButton {

@@ -10,10 +10,13 @@
 !endif
 
 !define APPNAME "Cryptographic Triangles"
+; Shown to the user (shortcuts, Start Menu, Add/Remove Programs, installer title).
+; APPNAME stays the install-folder/registry identity so upgrades keep the same install.
+!define DISPLAYNAME "Cryptographic Triangles Classic"
 !define COMPANYNAME "Cryptographic Triangles"
 !define EXENAME "triangles-qt.exe"
 
-Name "${APPNAME} v${VERSION}"
+Name "${DISPLAYNAME} v${VERSION}"
 OutFile "Cryptographic-Triangles-${VERSION}-win-x64-setup.exe"
 InstallDir "$LOCALAPPDATA\${APPNAME}"
 InstallDirRegKey HKCU "Software\${APPNAME}" "InstallDir"
@@ -27,7 +30,7 @@ RequestExecutionLevel user
 !define MUI_WELCOMEFINISHPAGE_BITMAP "..\..\share\pixmaps\nsis-wizard.bmp"
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${EXENAME}"
-!define MUI_FINISHPAGE_RUN_TEXT "Launch ${APPNAME}"
+!define MUI_FINISHPAGE_RUN_TEXT "Launch ${DISPLAYNAME}"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
@@ -55,16 +58,29 @@ Section "Install"
   ; Uninstaller
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
-  ; Start menu
-  CreateDirectory "$SMPROGRAMS\${APPNAME}"
-  CreateShortcut "$SMPROGRAMS\${APPNAME}\${APPNAME}.lnk" "$INSTDIR\${EXENAME}" "" "$INSTDIR\${EXENAME}" 0
-  CreateShortcut "$SMPROGRAMS\${APPNAME}\Uninstall.lnk" "$INSTDIR\uninstall.exe"
+  ; Start menu — "Cryptographic Triangles Classic" so it is distinguishable from
+  ; Cryptographic Triangles Tri7 wherever both wallets are installed
+  CreateDirectory "$SMPROGRAMS\${DISPLAYNAME}"
+  CreateShortcut "$SMPROGRAMS\${DISPLAYNAME}\${DISPLAYNAME}.lnk" "$INSTDIR\${EXENAME}" "" "$INSTDIR\${EXENAME}" 0
+  CreateShortcut "$SMPROGRAMS\${DISPLAYNAME}\Uninstall.lnk" "$INSTDIR\uninstall.exe"
+
+  ; the previous display name ("Cryptographic Triangles") is replaced, not duplicated
+  Delete "$SMPROGRAMS\${APPNAME}\${APPNAME}.lnk"
+  ; Both pre-branding installers shared this folder and generic Uninstall.lnk.
+  ; Preserve it while the other edition has a legacy launcher.
+  IfFileExists "$SMPROGRAMS\${APPNAME}\${APPNAME} Wallet.lnk" legacy_shared_done
+  IfFileExists "$SMPROGRAMS\${APPNAME}\tri7d daemon.lnk" legacy_shared_done
+  IfFileExists "$SMPROGRAMS\${APPNAME}\${APPNAME} node (staking).lnk" legacy_shared_done
+  Delete "$SMPROGRAMS\${APPNAME}\Uninstall.lnk"
+legacy_shared_done:
+  RMDir "$SMPROGRAMS\${APPNAME}"
+  Delete "$DESKTOP\${APPNAME}.lnk"
 
   ; Desktop shortcut
-  CreateShortcut "$DESKTOP\${APPNAME}.lnk" "$INSTDIR\${EXENAME}" "" "$INSTDIR\${EXENAME}" 0
+  CreateShortcut "$DESKTOP\${DISPLAYNAME}.lnk" "$INSTDIR\${EXENAME}" "" "$INSTDIR\${EXENAME}" 0
 
   ; Add/Remove Programs (per-user)
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPNAME}" "DisplayName" "${APPNAME}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPNAME}" "DisplayName" "${DISPLAYNAME}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPNAME}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPNAME}" "DisplayIcon" "$INSTDIR\${EXENAME}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPNAME}" "Publisher" "${COMPANYNAME}"
@@ -87,8 +103,18 @@ Section "Uninstall"
   ; Remove installation
   RMDir /r "$INSTDIR"
 
-  ; Remove shortcuts
-  RMDir /r "$SMPROGRAMS\${APPNAME}"
+  ; Remove shortcuts (current display name and the previous one)
+  RMDir /r "$SMPROGRAMS\${DISPLAYNAME}"
+  Delete "$SMPROGRAMS\${APPNAME}\${APPNAME}.lnk"
+  ; Both pre-branding installers shared this folder and generic Uninstall.lnk.
+  ; Preserve it while the other edition has a legacy launcher.
+  IfFileExists "$SMPROGRAMS\${APPNAME}\${APPNAME} Wallet.lnk" legacy_shared_done
+  IfFileExists "$SMPROGRAMS\${APPNAME}\tri7d daemon.lnk" legacy_shared_done
+  IfFileExists "$SMPROGRAMS\${APPNAME}\${APPNAME} node (staking).lnk" legacy_shared_done
+  Delete "$SMPROGRAMS\${APPNAME}\Uninstall.lnk"
+legacy_shared_done:
+  RMDir "$SMPROGRAMS\${APPNAME}"
+  Delete "$DESKTOP\${DISPLAYNAME}.lnk"
   Delete "$DESKTOP\${APPNAME}.lnk"
 
   ; Remove registry

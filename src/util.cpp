@@ -1101,7 +1101,11 @@ const std::filesystem::path &GetDataDir(bool fNetSpecific)
         path = GetDefaultDataDir();
     }
     if (fNetSpecific && fTestNet)
+#ifdef TRI_ISOLATED_TESTNET
+        path /= "isolated-testnet";
+#else
         path /= "testnet";
+#endif
 
     fs::create_directory(path);
 

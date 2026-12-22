@@ -13,6 +13,7 @@
 #endif
 
 #include "tor_process.h"
+#include "tor_embedded.h"
 #include "../util.h"
 #include "../net.h"
 
@@ -156,7 +157,8 @@ std::string CTorProcess::FindTorBinary()
 
     // Check each candidate (must be a regular file, not a directory)
     for (const std::string& path : candidates) {
-        if (fs::exists(path) && !fs::is_directory(path)) {
+        std::error_code ec;
+        if (fs::exists(path, ec) && !fs::is_directory(path, ec)) {
             printf("Found Tor binary at: %s\n", path.c_str());
             return path;
         }
@@ -238,18 +240,70 @@ bool CTorProcess::KillOrphanedTor()
 
 bool CTorProcess::WriteTorrc()
 {
-    fs::path dataPath(torDataDir);
-    fs::create_directories(dataPath);
-
+    // torDataDir is ALREADY the normalised tor_data directory (set in
+    // Start() via NormaliseTorDataDir), so normalise it in place here
+    // rather than appending another "tor_data".
+    std::error_code absEc;
+    fs::path dataPath = fs::absolute(fs::path(torDataDir), absEc).lexically_normal();
+    if (absEc) {
+        lastError = "Cannot resolve the Tor data directory " + dataPath.string() +
+                    " to an absolute path: " + absEc.message();
+        printf("ERROR: %s\n", lastError.c_str());
+        return false;
+    }
+    {
+        // Report a failure to create the data dir rather than continuing
+        // into a tor launch that cannot work.
+        std::error_code ec;
+        fs::create_directories(dataPath, ec);
+        if (ec) {
+            lastError = "Cannot create the Tor data directory " + dataPath.string() + ": " + ec.message();
+            printf("ERROR: %s\n", lastError.c_str());
+            return false;
+        }
+    }
     torrcPath = (dataPath / "torrc").string();
 
-    // Hidden service directory
+    // Hidden service directory.
+    // CRITICAL: Tor rejects a hidden service directory that is not 0700
+    // ("Permissions on directory ... are too permissive") and aborts config
+    // validation with code -1. fs::create_directories honors the umask
+    // (0022 on most systems), leaving the dir at 0755. Force 0700 after
+    // creation - the embedded path does the same, so both behave alike.
     fs::path hsDir = dataPath / "hidden_service";
-    fs::create_directories(hsDir);
+    {
+        std::error_code ec;
+        fs::create_directories(hsDir, ec);
+        if (ec) {
+            lastError = "Cannot create the Tor hidden service directory " + hsDir.string() + ": " + ec.message();
+            printf("ERROR: %s\n", lastError.c_str());
+            return false;
+        }
+        // 0700. Tor rejects a permissive hidden service dir.
+        fs::permissions(hsDir, fs::perms::owner_all, fs::perm_options::replace, ec);
+        if (ec) {
+            lastError = "Cannot set permissions on the Tor hidden service directory " + hsDir.string() + ": " + ec.message();
+            printf("ERROR: %s\n", lastError.c_str());
+            return false;
+        }
+    }
+
+    // The tor data dir itself must also be owner-only: Tor refuses to use a
+    // DataDirectory readable by other users.
+    {
+        std::error_code ec;
+        fs::permissions(dataPath, fs::perms::owner_all, fs::perm_options::replace, ec);
+        if (ec) {
+            lastError = "Cannot set permissions on the Tor data directory " + dataPath.string() + ": " + ec.message();
+            printf("ERROR: %s\n", lastError.c_str());
+            return false;
+        }
+    }
 
     std::ofstream torrc(torrcPath.c_str());
     if (!torrc.is_open()) {
-        printf("ERROR: Cannot write torrc to %s\n", torrcPath.c_str());
+        lastError = "Cannot write the torrc to " + torrcPath + " (is the path writable?)";
+        printf("ERROR: %s\n", lastError.c_str());
         return false;
     }
 
@@ -266,24 +320,22 @@ bool CTorProcess::WriteTorrc()
     // DataDirectory at it; newer Tor versions (0.4.9+) reject that because
     // they expect to write a plain file called 'state' inside DataDirectory.
     //
-    // Recovery: if 'state' exists as a directory, move its contents up and
-    // remove it so that Tor can create its state file in the normal location.
+    // Recovery: if 'state' exists as a directory, move it aside so that Tor
+    // can create its state file in the normal location.
+    //
+    // This uses the SAME helper as the embedded tor path (RepairLegacyTorStateLayout
+    // in tor_embedded.h), so the two can never disagree about what a valid
+    // state looks like. Only a `state` DIRECTORY is the legacy layout and
+    // needs migrating; a regular `state` FILE is what modern tor writes and
+    // is left untouched.
     {
-        fs::path badStateDir = dataPath / "state";
-        if (fs::exists(badStateDir) && fs::is_directory(badStateDir)) {
-            // Migrate any files inside the bad 'state/' directory up to dataPath
-            try {
-                for (auto& entry : fs::directory_iterator(badStateDir)) {
-                    fs::path dest = dataPath / entry.path().filename();
-                    if (!fs::exists(dest)) {
-                        fs::rename(entry.path(), dest);
-                    }
-                }
-                fs::remove(badStateDir);
-                printf("Auto-recovered: removed legacy 'state' directory from %s\n", dataPath.string().c_str());
-            } catch (const fs::filesystem_error& e) {
-                printf("WARNING: Could not auto-recover tor_data/state directory: %s\n", e.what());
-            }
+        // A failure here is not fatal (the legacy directory is left in
+        // place and tor reports the problem itself), but the reason is
+        // recorded so the operator sees it in the startup error.
+        std::string migrationError;
+        if (!RepairLegacyTorStateLayout(dataPath, &migrationError) && !migrationError.empty()) {
+            lastError = migrationError;
+            printf("WARNING: %s\n", lastError.c_str());
         }
     }
     torrc << "DataDirectory " << dataPath.string() << "\n";
@@ -307,8 +359,26 @@ bool CTorProcess::WriteTorrc()
         torrc << "ClientOnly 1\n";
     }
 
-    // Disable unused features
-    torrc << "AvoidDiskWrites 1\n";
+    // Disable unused features.
+    //
+    // AvoidDiskWrites MUST stay OFF. Tor's own source gates circuit
+    // persistence on it (src/core/or/circuitstats.c: `if (!unit_tests &&
+    // !get_options()->AvoidDiskWrites)`), so with it set the 'state' file
+    // never records a circuit: it stays a 209-byte stub ("Dormant 0", no
+    // circuits) instead of the ~9 KB it should be. On the next launch tor
+    // has no circuit to reuse, and every SOCKS5 request through the
+    // wallet's proxy fails with "Error reading proxy response" — the
+    // wallet then spins on "Fetching seed list ... (via Tor)" with zero
+    // outbound peers and never connects to anything.
+    //
+    // The disk saving is negligible next to the wallet's own block store,
+    // and the persistence is what makes the tor actually usable. It also
+    // lets the hidden service publish: a tor with no persisted circuits
+    // cannot complete the rendezvous, and the .onion stays unreachable
+    // from outside ("No more HSDir available to query").
+    //
+    // ClientOnly is still the right optimisation for a pure proxy, and
+    // that one IS conditional on not publishing a hidden service.
     torrc << "Log notice stderr\n";
 
     // Append user-supplied extra Tor configuration if present. This lets
@@ -318,7 +388,8 @@ bool CTorProcess::WriteTorrc()
     // is never overwritten by the wallet; only the auto-generated torrc is.
     {
         fs::path extraPath = dataPath / "torrc.extra";
-        if (fs::exists(extraPath)) {
+        std::error_code extraEc;
+        if (fs::exists(extraPath, extraEc)) {
             std::ifstream extra(extraPath.string().c_str());
             if (extra.is_open()) {
                 torrc << "\n# ---- appended from torrc.extra (user-managed) ----\n";
@@ -331,6 +402,17 @@ bool CTorProcess::WriteTorrc()
 
     torrc.close();
 
+    // A stream can open successfully and still fail on a later write (a
+    // full disk, a quota, an I/O error). Check the state AFTER closing so
+    // a post-open failure also populates lastError instead of silently
+    // leaving a truncated torrc behind.
+    if (torrc.fail()) {
+        lastError = "Failed while writing the torrc to " + torrcPath +
+                    " (the file may be truncated)";
+        printf("ERROR: %s\n", lastError.c_str());
+        return false;
+    }
+
     if (hiddenServiceEnabled) {
         printf("Wrote torrc to %s (SOCKS %d, HS port %d)\n",
                torrcPath.c_str(), socksPort, hiddenServicePort);
@@ -341,13 +423,51 @@ bool CTorProcess::WriteTorrc()
     return true;
 }
 
+bool CTorProcess::WriteTorrcForTest(const std::string& walletDataDir, int socks,
+                                    int hsPort, bool enableHiddenService)
+{
+    // Set the same state Start() would set, then write the torrc - without
+    // launching a tor process. The unit tests use this to assert the REAL
+    // generated file (the DataDirectory path, and that AvoidDiskWrites is
+    // absent), instead of re-implementing the writer's logic.
+    socksPort = socks;
+    hiddenServiceEnabled = enableHiddenService;
+    hiddenServicePort = enableHiddenService ? hsPort : 0;
+    torDataDir = DeriveTorDataDirForTest(walletDataDir);
+    return WriteTorrc();
+}
+
+std::string CTorProcess::DeriveTorDataDirForTest(const std::string& walletDataDir)
+{
+    // The single place the external path derives its tor data dir from the
+    // wallet data dir. Start() uses the SAME call, so the contract cannot
+    // drift: exactly ONE "tor_data" component is added to the wallet root.
+    std::string normError;
+    const std::string derived = NormaliseTorDataDir(fs::path(walletDataDir), &normError).string();
+    if (!normError.empty()) {
+        lastError = normError;
+    }
+    return derived;
+}
+
 bool CTorProcess::Start(const std::string& dataDir, int socks, int hsPort, bool enableHiddenService)
 {
     lastError.clear();
     socksPort = socks;
     hiddenServiceEnabled = enableHiddenService;
     hiddenServicePort = hiddenServiceEnabled ? hsPort : 0;
-    torDataDir = dataDir;
+    // `dataDir` is the WALLET data dir (the caller passes the wallet's root).
+    // The tor data dir is the "tor_data" subdirectory of it, normalised the
+    // same way the embedded tor path does it - so the two paths can never
+    // disagree about where tor keeps its state.
+    torDataDir = DeriveTorDataDirForTest(dataDir);
+    // DeriveTorDataDirForTest records the reason in lastError when the
+    // path cannot be resolved to an absolute path. Continuing would make
+    // tor resolve a relative data dir against the CWD, so fail closed.
+    if (!lastError.empty()) {
+        printf("ERROR: %s\n", lastError.c_str());
+        return false;
+    }
 
     // Check if something is already listening on our SOCKS port
     if (IsPortInUse(socksPort)) {
@@ -368,7 +488,8 @@ bool CTorProcess::Start(const std::string& dataDir, int socks, int hsPort, bool 
         printf("Tor SOCKS port %d already in use - killing orphaned tor\n", socksPort);
         // Try to find and kill by PID file
         fs::path pidFile = fs::path(torDataDir) / "state" / "pid";
-        if (fs::exists(pidFile)) {
+        std::error_code pidEc;
+        if (fs::exists(pidFile, pidEc)) {
             std::ifstream f(pidFile.string().c_str());
             pid_t oldPid = 0;
             if (f >> oldPid && oldPid > 0) {
@@ -404,8 +525,15 @@ bool CTorProcess::Start(const std::string& dataDir, int socks, int hsPort, bool 
 
     // Write configuration
     if (!WriteTorrc()) {
-        lastError = strprintf("Failed to write Tor configuration to %s", torrcPath.c_str());
-        printf("ERROR: Failed to write Tor configuration\n");
+        // WriteTorrc has already set lastError with the SPECIFIC cause
+        // (which directory, which permission, what the error was). Do not
+        // overwrite it with a vague message - the caller surfaces
+        // GetStartupError() to the operator, and the specific cause is what
+        // makes it actionable.
+        if (lastError.empty()) {
+            lastError = strprintf("Failed to write the Tor configuration to %s", torrcPath.c_str());
+        }
+        printf("ERROR: Failed to write the Tor configuration: %s\n", lastError.c_str());
         return false;
     }
 
@@ -495,7 +623,8 @@ bool CTorProcess::Start(const std::string& dataDir, int socks, int hsPort, bool 
             // Read and display the hidden service hostname if available
             if (hiddenServiceEnabled) {
                 fs::path hsHostname = fs::path(torDataDir) / "hidden_service" / "hostname";
-                if (fs::exists(hsHostname)) {
+                std::error_code hsEc;
+                if (fs::exists(hsHostname, hsEc)) {
                     std::ifstream f(hsHostname.string().c_str());
                     std::string hostname;
                     if (f.is_open() && std::getline(f, hostname)) {

@@ -95,7 +95,7 @@ static std::string GetEffectiveTorProxy()
     }
 
     if (mapArgs.count("-tor") && mapArgs["-tor"] != "0") {
-        CService torProxy(mapArgs["-tor"], (unsigned short)GetArg("-torsocks", 19099));
+        CService torProxy(mapArgs["-tor"], (unsigned short)GetArg("-torsocks", CTorEmbedded::DEFAULT_SOCKS_PORT));
         if (torProxy.IsValid()) {
             return torProxy.ToStringIPPort();
         }
@@ -106,7 +106,7 @@ static std::string GetEffectiveTorProxy()
         return explicitProxy;
     }
 
-    return strprintf("127.0.0.1:%d", GetArg("-torsocks", 19099));
+    return strprintf("127.0.0.1:%d", static_cast<int>(GetArg("-torsocks", CTorEmbedded::DEFAULT_SOCKS_PORT)));
 }
 
 // Utility function for proper base32 encoding (RFC 4648) - Tor variant
