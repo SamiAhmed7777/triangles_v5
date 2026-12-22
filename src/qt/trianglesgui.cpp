@@ -264,13 +264,13 @@ TrianglesGUI::TrianglesGUI(bool fIsTestnet, QWidget *parent):
 #ifndef Q_OS_MAC
     if (!fIsTestnet)
     {
-        setWindowTitle(tr("Triangles") + " - " + tr("Wallet"));
+        setWindowTitle(tr("Cryptographic Triangles Classic") + " - " + tr("Wallet"));
         QApplication::setWindowIcon(QIcon(":icons/triangles"));
         setWindowIcon(QIcon(":icons/triangles"));
     }
     else
     {
-        setWindowTitle(tr("Triangles") + " - " + tr("Wallet") + " " + tr("[testnet]"));
+        setWindowTitle(tr("Cryptographic Triangles Classic") + " - " + tr("Wallet") + " " + tr("[testnet]"));
         QApplication::setWindowIcon(QIcon(":icons/triangles"));
         setWindowIcon(QIcon(":icons/triangles_testnet"));
     }
@@ -495,9 +495,9 @@ void TrianglesGUI::createActions(bool fIsTestnet)
     quitAction->setStatusTip(tr("Quit application"));
     quitAction->setMenuRole(QAction::QuitRole);
     if (!fIsTestnet)
-        aboutAction = new QAction(QIcon(":/menu_16/triangles_menu"), tr("&About Triangles"), this);
+        aboutAction = new QAction(QIcon(":/menu_16/triangles_menu"), tr("&About Cryptographic Triangles Classic"), this);
     else
-        aboutAction = new QAction(QIcon(":/icons/triangles_testnet"), tr("&About Triangles"), this);
+        aboutAction = new QAction(QIcon(":/icons/triangles_testnet"), tr("&About Cryptographic Triangles Classic"), this);
     aboutAction->setStatusTip(tr("Show information about Triangles"));
     aboutAction->setMenuRole(QAction::AboutRole);
     aboutQtAction = new QAction(QIcon(":/menu_16/triangles_menu"), tr("About &Qt"), this);
@@ -760,7 +760,7 @@ void TrianglesGUI::createTrayIcon()
 #ifndef Q_OS_MAC
     trayIcon = new QSystemTrayIcon(this);
 
-    trayIcon->setToolTip(tr("Triangles client"));
+    trayIcon->setToolTip(tr("Cryptographic Triangles Classic client"));
     trayIcon->setIcon(QIcon(":/icons/toolbar"));
     trayIcon->show();
 #endif
@@ -1597,7 +1597,7 @@ void TrianglesGUI::menuSettingsRequested()
 {
     QMenu menu(this);
     QAction* debugWindow = menu.addAction(QIcon(":/menu_16/debug"),tr("&Debug window").remove('&'));
-    QAction* about = menu.addAction(QIcon(":/menu_16/triangles_menu"),tr("&About Triangles").remove('&'));    
+    QAction* about = menu.addAction(QIcon(":/menu_16/triangles_menu"),tr("&About Cryptographic Triangles Classic").remove('&'));    
 
     QPoint poz = QCursor::pos();
     if (QWidget* w = qobject_cast<QWidget*>(sender()))
