@@ -152,6 +152,97 @@ BOOST_AUTO_TEST_CASE(legacy_state_directory_is_migrated)
     fs::remove_all(dir);
 }
 
+// The embedded Tor's readiness must not be decided by the SOCKS PORT
+// alone.
+//
+// Tor opens its listeners long before it can carry traffic. On SAMI-PC
+// the embedded Tor had its SOCKS port up in ONE second and then never
+// bootstrapped: no consensus, no circuits, a 209-byte "Dormant 0" state
+// stub, and every SOCKS5 request failed with "Error reading proxy
+// response".
+//
+// So the readiness check falls back to the STATE FILE when there is no
+// control socket: a bootstrapped Tor records its circuits there (a
+// several-KB file), while a stalled one leaves a ~209 byte stub.
+//
+// This test drives the fallback: an empty state file means NOT ready,
+// and a state file with circuit entries means ready.
+BOOST_AUTO_TEST_CASE(readiness_falls_back_to_the_state_file_without_a_control_socket)
+{
+    fs::path dir = MakeTempDir("tri_tor_readiness_test");
+    fs::create_directories(dir / "tor_data");
+
+    const fs::path stateFile = dir / "tor_data" / "state";
+
+    // No state file at all: not ready.
+    BOOST_CHECK(!TorReadinessFromStateFile(stateFile));
+
+    // The stalled stub: not ready.
+    {
+        std::ofstream st(stateFile);
+        st << "# Tor state file last generated on 2026-12-21 local time\n"
+              "\n"
+              "Dormant 0\n"
+              "LastWritten 2026-12-21 12:54:16\n"
+              "TorVersion Tor 0.4.9.6\n";
+    }
+    BOOST_CHECK(!TorReadinessFromStateFile(stateFile));
+
+    // A bootstrapped Tor records its circuits: ready.
+    {
+        std::ofstream st(stateFile);
+        st << "# Tor state file last generated on 2026-12-21 local time\n"
+              "\n"
+              "CircuitBuildTimeBin 485 5\n"
+              "CircuitBuildTimeBin 495 4\n"
+              "CircuitBuildTimeBin 505 17\n";
+    }
+    BOOST_CHECK(TorReadinessFromStateFile(stateFile));
+
+    // A LARGE file with NO circuit entries is not evidence - the
+    // content is what counts, not the size.
+    {
+        std::ofstream st(stateFile);
+        st << std::string(4096, 'x');
+    }
+    BOOST_CHECK(!TorReadinessFromStateFile(stateFile));
+
+    fs::remove_all(dir);
+}
+
+// The control-reply parsing must match Tor's REAL reply format.
+//
+// This is the test that would have caught the bug that made the
+// embedded Tor never become ready: the check looked for
+// "250 circuit-status <n>", but that is the reply to a DIFFERENT
+// query. Tor answers GETINFO status/circuit-established with
+// "250-status/circuit-established=1" (or "=0"), and
+// GETINFO status/bootstrap-phase with
+// "250-status/bootstrap-phase=NOTICE BOOTSTRAP PROGRESS=100 ... TAG=done".
+BOOST_AUTO_TEST_CASE(the_control_replies_are_parsed_in_tors_real_format)
+{
+    // The circuit-established reply.
+    BOOST_CHECK(TorControlReportsCircuit("250-status/circuit-established=1"));
+    BOOST_CHECK(!TorControlReportsCircuit("250-status/circuit-established=0"));
+
+    // The bootstrap-phase reply.
+    const std::string bootstrapped =
+        "250-status/bootstrap-phase=NOTICE BOOTSTRAP PROGRESS=100 TAG=done";
+    const std::string midBootstrap =
+        "250-status/bootstrap-phase=NOTICE BOOTSTRAP PROGRESS=5 TAG=conn";
+    BOOST_CHECK(TorControlReportsBootstrapped(bootstrapped));
+    BOOST_CHECK(!TorControlReportsBootstrapped(midBootstrap));
+
+    // An empty or unrecognised reply is not ready.
+    BOOST_CHECK(!TorControlReportsCircuit(""));
+    BOOST_CHECK(!TorControlReportsBootstrapped(""));
+    BOOST_CHECK(!TorControlReportsCircuit("250 OK"));
+
+    // The reply to a DIFFERENT query must not be mistaken for the right
+    // one - that was the original bug.
+    BOOST_CHECK(!TorControlReportsCircuit("250-status/circuit-status=1"));
+}
+
 // The data directory must be absolute, and must not contain a MIXED
 // separator ("E:/Coins/TRI\tor_data").
 //

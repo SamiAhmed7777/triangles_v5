@@ -404,6 +404,151 @@ std::vector<std::string> BuildEmbeddedTorArgv(int socksPort,
     return argv;
 }
 
+
+// How long to wait for the embedded Tor to become USABLE.
+//
+// The standalone tor bootstrapped to 100% in 6-7 seconds with a warm
+// cache, but a COLD cache (no microdescriptors, no consensus) can take
+// a minute or more. The old 60-second limit was both too short for a
+// cold start and, worse, it was measuring the wrong thing: the SOCKS
+// PORT, which Tor opens within a second whether or not it works.
+static const int TOR_READY_TIMEOUT_SECONDS = 300;
+
+// ========================================================================
+//  Embedded Tor readiness
+//
+//  An open SOCKS port proves NOTHING. Tor opens its listeners early,
+//  long before it has a consensus or any circuits - on SAMI-PC the
+//  embedded Tor had its SOCKS port up in ONE second and then never
+//  bootstrapped: no consensus, no circuits, a 209-byte "Dormant 0"
+//  state stub, and every SOCKS5 request failed with "Error reading
+//  proxy response".
+//
+//  So the wallet must ask Tor itself. The in-process control socket
+//  answers the same GETINFO queries a control port does:
+//    GETINFO status/bootstrap-phase   -> "NOTICE BOOTSTRAP PROGRESS=100 ... TAG=done"
+//    GETINFO status/circuit-established -> "250 OK" / "250 circuit-status ... 0"
+//
+//  Both must be good before the proxy is used.
+// ========================================================================
+
+namespace {
+
+// Send a control command and return the first reply line.
+std::string ControlQuery(TorControlSocket sock, const std::string& command)
+{
+    if (sock < 0) return std::string();
+#ifdef WIN32
+    if (sock == INVALID_SOCKET) return std::string();
+#endif
+    const std::string request = command + "\r\n";
+#ifdef WIN32
+    int sent = ::send(sock, request.c_str(), (int)request.size(), 0);
+#else
+    ssize_t sent = ::write(sock, request.c_str(), request.size());
+#endif
+    if (sent <= 0) return std::string();
+
+    // Read the reply. The control protocol is line based; the reply we
+    // want is on one of the first few lines.
+    std::string reply;
+    char buf[512];
+    for (int i = 0; i < 8; i++) {
+#ifdef WIN32
+        int got = ::recv(sock, buf, (int)sizeof(buf), 0);
+#else
+        ssize_t got = ::read(sock, buf, sizeof(buf));
+#endif
+        if (got <= 0) break;
+        reply.append(buf, (size_t)got);
+        if (reply.find('\n') != std::string::npos) break;
+    }
+    // Keep the first line only - that is where the answer is.
+    const size_t nl = reply.find('\n');
+    if (nl != std::string::npos) reply.resize(nl);
+    return reply;
+}
+
+// Is Tor bootstrapped to 100%?
+bool TorIsBootstrapped(TorControlSocket sock)
+{
+    const std::string reply = ControlQuery(sock, "GETINFO status/bootstrap-phase");
+    if (reply.empty()) return false;
+    return TorControlReportsBootstrapped(reply);
+}
+
+// Does Tor have at least one established circuit?
+bool TorHasCircuit(TorControlSocket sock)
+{
+    return TorControlReportsCircuit(ControlQuery(sock, "GETINFO status/circuit-established"));
+}
+
+} // namespace
+
+bool TorControlReportsCircuit(const std::string& reply)
+{
+    if (reply.empty()) return false;
+    // "250-status/circuit-established=1" (or "=0").
+    //
+    // The old code looked for "250 circuit-status <n>", which is the
+    // reply to a DIFFERENT query (status/circuit-status) - so the
+    // check never matched and the embedded Tor never became ready.
+    const size_t pos = reply.find("status/circuit-established=");
+    if (pos == std::string::npos) return false;
+    const std::string tail = reply.substr(pos + strlen("status/circuit-established="));
+    const size_t numStart = tail.find_first_of("0123456789");
+    if (numStart == std::string::npos) return false;
+    return tail.substr(numStart, 1) != "0";
+}
+
+bool TorControlReportsBootstrapped(const std::string& reply)
+{
+    if (reply.empty()) return false;
+    // "250-status/bootstrap-phase=NOTICE BOOTSTRAP PROGRESS=100 ...
+    // TAG=done" - the progress and the tag both say the bootstrap
+    // finished.
+    return reply.find("PROGRESS=100") != std::string::npos ||
+           reply.find("TAG=done") != std::string::npos;
+}
+
+bool TorReadinessFromStateFile(const fs::path& stateFile)
+{
+    std::error_code ec;
+    if (!fs::exists(stateFile, ec) || ec) return false;
+
+    // The CONTENT is what matters, not the size. A bootstrapped Tor
+    // records its circuits in the state file - "CircuitBuildTimeBin"
+    // lines - and a Tor that never bootstrapped leaves a ~209 byte
+    // "Dormant 0" stub with no circuit entries.
+    //
+    // Checking the size alone would accept a stale or unrelated file
+    // of any size, so the circuit entries are what is actually looked
+    // for.
+    std::ifstream in(stateFile);
+    if (!in.is_open()) return false;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.rfind("CircuitBuildTimeBin", 0) == 0) return true;
+    }
+    return false;
+}
+
+bool CTorEmbedded::IsReady() const
+{
+    const TorControlSocket sock = controlSocket.load();
+    if (sock < 0) {
+        // No control socket (a build without the embedded Tor, or the
+        // socket setup failed). The fallback is the STATE FILE: a
+        // bootstrapped Tor records its circuits there, so a state file
+        // with circuit entries means Tor has bootstrapped. An empty or
+        // absent state file means it has not.
+        if (!running.load()) return false;
+        return TorReadinessFromStateFile(fs::path(torDataDir) / "state");
+    }
+    if (!running.load()) return false;
+    return TorIsBootstrapped(sock) && TorHasCircuit(sock);
+}
+
 // Singleton
 CTorEmbedded* CTorEmbedded::instance = nullptr;
 
@@ -495,6 +640,17 @@ static void TorThreadFunc(std::vector<std::string> argv_strings)
     printf("Embedded Tor starting (SOCKS %d, HS port %d)...\n",
            CTorEmbedded::GetInstance()->GetSocksPort(),
            CTorEmbedded::GetInstance()->GetHiddenServicePort());
+
+    // Set up the CONTROL SOCKET before tor_run_main() so the wallet can
+    // ask Tor whether it has actually bootstrapped.
+    //
+    // This is the in-process equivalent of a control port: no external
+    // tor, no extra process - just a socket the embedded Tor answers
+    // GETINFO queries on. It is the ONLY reliable way to tell "the SOCKS
+    // port is open" (which Tor does long before it is usable) from "Tor
+    // is ready to carry traffic".
+    tor_control_socket_t controlSocket = tor_main_configuration_setup_control_socket(cfg);
+    CTorEmbedded::GetInstance()->SetControlSocket(controlSocket);
 
     // This blocks until Tor exits
     rc = tor_run_main(cfg);
@@ -602,9 +758,10 @@ bool CTorEmbedded::Start(int socks, int hsPort, bool enableHiddenService)
     // indefinitely on both Windows and Linux.
     torThread = std::thread(TorThreadFunc, argv);
 
-    // Wait for SOCKS port to become available (up to 60s)
+    // Wait for the embedded Tor to become USABLE - the port open AND
+    // the bootstrap finished AND a circuit built.
     printf("Waiting for embedded Tor to bootstrap...\n");
-    for (int i = 0; i < 60; i++) {
+    for (int i = 0; i < TOR_READY_TIMEOUT_SECONDS; i++) {
         MilliSleep(1000);
         if (fShutdown) {
             Stop();
@@ -631,6 +788,17 @@ bool CTorEmbedded::Start(int socks, int hsPort, bool enableHiddenService)
             close(sock);
 #endif
             if (up) {
+                // The port is open, but that proves nothing: Tor opens
+                // its listeners long before it can carry traffic. Keep
+                // waiting until Tor reports that it has bootstrapped and
+                // has a circuit.
+                if (!GetInstance()->IsReady()) {
+                    if (i == 0 || i % 5 == 0) {
+                        printf("Embedded Tor SOCKS port %d is up, waiting for the "
+                               "bootstrap to finish...\n", socksPort);
+                    }
+                    continue;
+                }
                 printf("Embedded Tor SOCKS proxy ready on port %d (took %ds)\n", socksPort, i + 1);
 
                 // Read .onion hostname if available
@@ -658,8 +826,12 @@ bool CTorEmbedded::Start(int socks, int hsPort, bool enableHiddenService)
         }
     }
 
-    SetStartupError(strprintf("Embedded Tor did not expose SOCKS port %d within 60 seconds.", socksPort));
-    printf("WARNING: Embedded Tor started but SOCKS not ready after 60s (still bootstrapping)\n");
+    SetStartupError(strprintf("Embedded Tor did not become ready on port %d within %d seconds.",
+                              socksPort, TOR_READY_TIMEOUT_SECONDS));
+    printf("ERROR: %s\n", GetStartupError().c_str());
+    // The Tor process is still running and may yet bootstrap - the
+    // wallet keeps the proxy and retries - but the startup error is
+    // recorded so the operator sees WHY there are no peers.
     return true;
 }
 
