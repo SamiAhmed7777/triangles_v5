@@ -109,7 +109,26 @@ BOOST_AUTO_TEST_CASE(rpc_getblock_verbosity_accepts_integer_and_bool)
 
 BOOST_AUTO_TEST_CASE(rpc_getblockchaininfo_sync_indicators)
 {
-    BOOST_REQUIRE(pindexBest != nullptr);
+    // Other unit tests intentionally leave the global tip unset. Supply a
+    // deterministic synthetic mainnet index for this read-only RPC.
+    CBlockIndex tip;
+    const uint256 tipHash(0);
+    tip.phashBlock = &tipHash;
+    tip.nBits = 0x1d00ffff;
+    struct RestoreChainView {
+        CBlockIndex* best;
+        int height;
+        bool testnet;
+        ~RestoreChainView() {
+            pindexBest = best;
+            nBestHeight = height;
+            fTestNet = testnet;
+        }
+    } restore{pindexBest, nBestHeight, fTestNet};
+    pindexBest = &tip;
+    nBestHeight = 0;
+    fTestNet = false;
+    BOOST_REQUIRE(IsInitialBlockDownload());
     const Object info = tableRPC["getblockchaininfo"]->actor(Array(), false).get_obj();
     int ibdFields = 0;
     int forceFields = 0;
