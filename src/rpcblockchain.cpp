@@ -731,13 +731,17 @@ Value getblockchaininfo(const Array& params, bool fHelp)
     if (fHelp || params.size() != 0)
         throw runtime_error(
             "getblockchaininfo\n"
-            "Returns an object containing various state info regarding block chain processing.");
+            "Returns an object containing various state info regarding block chain processing.\n"
+            "initialblockdownload: the native initial download state (boolean).\n"
+            "forcestaking: whether the startup force-staking override is enabled (boolean).");
 
     Object obj, diff;
     obj.push_back(Pair("chain", fTestNet ? string("test") : string("main")));
     obj.push_back(Pair("blocks", (int)nBestHeight));
     obj.push_back(Pair("headers", (int)nBestHeight));
     obj.push_back(Pair("bestblockhash", hashBestChain.GetHex()));
+    obj.push_back(Pair("initialblockdownload", IsInitialBlockDownload()));
+    obj.push_back(Pair("forcestaking", GetBoolArg("-forcestaking", false)));
 
     diff.push_back(Pair("proof-of-work", GetDifficulty()));
     diff.push_back(Pair("proof-of-stake", GetDifficulty(GetLastBlockIndex(pindexBest, true))));

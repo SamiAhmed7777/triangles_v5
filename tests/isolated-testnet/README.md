@@ -31,3 +31,8 @@ or missing confirmed output rejects the entire snapshot. It does not admit,
 reserve or broadcast anything, does not verify maturity and does not prove
 that the node is current. Keep it on authenticated loopback JSON-RPC with an
 explicit method allowlist; do not expose it through an Internet-facing proxy.
+
+The acceptance script also checks the `getblockchaininfo` booleans
+`initialblockdownload` and `forcestaking` across restart, with staking disabled
+and zero peers. The latter reports the configured override, not staking activity.
+These fields do not themselves establish public-network synchronization.
