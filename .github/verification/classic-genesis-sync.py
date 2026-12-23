@@ -25,9 +25,11 @@ PASSWORD = secrets.token_hex(32)
 headers = {"Authorization": "Basic " + base64.b64encode(("genesis_test:" + PASSWORD).encode()).decode(),
            "Content-Type": "application/json"}
 recent = collections.deque(maxlen=250)
+planner_recent = collections.deque(maxlen=600)
 samples = OUT / "progress.jsonl"
 hex64 = re.compile(r"^[0-9a-f]{64}$")
 allowed_lines = re.compile(r"starting tor|bootstrapped|tor-native|tor socks|tor proxy|tor.*ready|i2p-native|i2p.*start|proxy error|seed fetch|seed.*found|sync-diag|sync-checkpoint|starting.*sync|block.*rejected|error.*block|invalid.*block|disconnect|failed.*connect|failed.*sync|block.*timeout|snapshot|remote bootstrap", re.I)
+planner_lines = re.compile(r"SYNC-DIAG|IBD-DIAG: (STATUS|header rejected|header PoW FAILED|accepted .* headers|version handler|sent getblocks|inv received|block-planner|sync manager queued|stall|bridge-repair|download path|control-loop|headers watchdog|every connected peer)", re.I)
 private_lines = re.compile(r"wallet\.dat|private key|secret key|rpcpassword|wallet backup|keypool|seed phrase|rpcuser", re.I)
 
 def report(event, **fields):
@@ -78,12 +80,20 @@ def capture(pipe):
         # Preserve only bounded network/validation diagnostics. No raw wallet,
         # config, stdout, peer database, secrets, or host credentials are exported.
         cleaned = line.strip()
-        if allowed_lines.search(cleaned) and not private_lines.search(cleaned):
-            recent.append(cleaned.replace(PASSWORD, "[redacted]")[:800])
+        if private_lines.search(cleaned):
+            continue
+        cleaned = re.sub(r"[a-z2-7]{52,56}\.(?:onion|b32\.i2p)(?::\d+)?", "[public-peer]", cleaned)
+        cleaned = cleaned.replace(PASSWORD, "[redacted]")[:800]
+        if planner_lines.search(cleaned):
+            planner_recent.append(cleaned)
+        elif allowed_lines.search(cleaned):
+            recent.append(cleaned)
 
 def diagnostics():
     with (OUT / "network-diagnostics.txt").open("w", encoding="utf-8") as f:
         f.write("\n".join(list(recent)) + "\n")
+    with (OUT / "planner-diagnostics.txt").open("w", encoding="utf-8") as f:
+        f.write("\n".join(list(planner_recent)) + "\n")
 
 def peer_summary(peers):
     now = time.time()
@@ -140,7 +150,7 @@ def sync():
         args = [str(BINARY), "-datadir="+str(data), "-conf="+str(conf),
                 "-snapshot=0", "-bootstrap=0", "-listen=0", "-staking=0", "-printtoconsole"]
         report("start", state="empty datadir, snapshot and bootstrap disabled",
-               package_source="74599a34a4aeabd7b15de2ae945e98fe3e6d84d8",
+               package_source="d84d102b2e85def5a04ad4d2ace51fe94e14ec87",
                audited_master="aa60ccc35c051fb05b30bcfb4c263dc26ae225a7")
         child = subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  text=True, errors="replace", bufsize=1, start_new_session=True)
@@ -210,7 +220,11 @@ def sync():
                         continue
                     next_mark_attempt[mark] = now + 300
                     try:
-                        expected = REFERENCE_HASH if mark == REFERENCE_HEIGHT else remote_hash(mark)
+                        expected = ({
+                            500: "0000000000a18e7ec72e0b43f15006a410e56ed51fcc3348eb696cc0557d0e52",
+                            501: "000000000006c4bbcd2d9920fc9ac39b2f565a3676edeb250984e9909bc32aee",
+                            REFERENCE_HEIGHT: REFERENCE_HASH
+                        }[mark] if mark in (500,501,REFERENCE_HEIGHT) else remote_hash(mark))
                     except Exception as e:
                         if isinstance(e, RuntimeError):
                             raise
