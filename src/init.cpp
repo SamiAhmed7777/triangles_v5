@@ -79,6 +79,7 @@ namespace fs = std::filesystem;
 
 namespace {
 ShutdownStatus g_shutdownStatus;
+std::atomic<bool> g_requireUpdateDurability{false};
 
 // Acquire an exclusive, non-blocking advisory lock on the datadir .lock file
 // and hold it for the lifetime of the process. Replaces
@@ -182,6 +183,11 @@ void MarkShutdownFailure()
 int ShutdownExitCode()
 {
     return g_shutdownStatus.ExitCode();
+}
+
+void RequireUpdateShutdownDurability()
+{
+    g_requireUpdateDurability.store(true);
 }
 
 bool ShutdownCompletedNormally()
@@ -451,7 +457,9 @@ void Shutdown(void* parg)
         if (pwalletMain && pindexBest != nullptr)
         {
             printf("Shutdown: persisting wallet best-block marker at height %d\n", pindexBest->nHeight);
-            pwalletMain->SetBestChain(CBlockLocator(pindexBest));
+            const bool markerPersisted = pwalletMain->PersistBestChain(CBlockLocator(pindexBest));
+            if (g_requireUpdateDurability.load() && !markerPersisted)
+                MarkShutdownFailure();
         }
         if (!bitdb.Flush(false))
             MarkShutdownFailure();
@@ -472,6 +480,15 @@ void Shutdown(void* parg)
         for (int running : vnThreadsRunning) {
             if (running != 0)
                 trackedWorkersStopped = false;
+        }
+        // Update handoff additionally requires a positive sync status from
+        // the already-open native chain backend. Do not reopen or destroy
+        // global handles here: the exact process wait releases them before
+        // any application replacement. Ordinary shutdown is unchanged.
+        if (g_requireUpdateDurability.load()) {
+            if (!trackedWorkersStopped || ShutdownExitCode() != EXIT_SUCCESS ||
+                !SyncOpenChainDBForUpdateShutdown())
+                MarkShutdownFailure();
         }
         if (trackedWorkersStopped && ShutdownExitCode() == EXIT_SUCCESS)
             g_shutdownStatus.MarkNormalCompletion();

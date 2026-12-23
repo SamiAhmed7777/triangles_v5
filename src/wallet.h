@@ -301,6 +301,7 @@ public:
         return nChange;
     }
     void SetBestChain(const CBlockLocator& loc);
+    bool PersistBestChain(const CBlockLocator& loc);
 
     DBErrors LoadWallet(bool& fFirstRunRet);
 

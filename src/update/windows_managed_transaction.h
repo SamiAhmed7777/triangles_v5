@@ -21,6 +21,11 @@ struct ManagedDirectoryPlan {
     QList<ManagedFile> stagedInventory;
 };
 
+// Staging uses the same exact inventory and path validation, but does not
+// require the foreground wallet to execute outside the installed app.
+bool validateManagedStagingPlan(const ManagedDirectoryPlan& plan, QString* error = nullptr);
+bool verifyManagedDirectory(const QString& directory, const QList<ManagedFile>& inventory);
+
 // Application-only same-volume transaction. The coordinator must supply
 // independently authenticated inventories from the existing managed install
 // and the verified package, and secure clean-shutdown proof. This component

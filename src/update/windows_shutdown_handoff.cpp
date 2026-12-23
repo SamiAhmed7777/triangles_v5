@@ -228,6 +228,18 @@ bool decodeShutdownReceiver(const std::string& process, const std::string& pipe,
     return true;
 }
 
+bool signalManagedUpdateReady(const std::string& inheritedHandle)
+{
+    HANDLE event = nullptr;
+    DWORD flags = 0;
+    if (!decodeHandle(inheritedHandle, event)
+        || !GetHandleInformation(event, &flags)
+        || !(flags & HANDLE_FLAG_INHERIT) || !SetEvent(event))
+        return false;
+    CloseHandle(event);
+    return true;
+}
+
 bool waitForVerifiedShutdown(HANDLE processHandle, HANDLE readPipe, HANDLE readyEvent,
                              const std::wstring& expectedParentImage,
                              const ShutdownNonce& expected, DWORD timeoutMs)

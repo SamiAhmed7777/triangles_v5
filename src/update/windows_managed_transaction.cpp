@@ -165,7 +165,7 @@ QString failed(const ManagedDirectoryPlan& p) { return p.installedDirectory + ".
 QString marker(const ManagedDirectoryPlan& p, const QString& name) {
     return parentOf(p) + "/.tri-update-" + p.nonce + "-" + name + ".json";
 }
-bool validPlanPaths(const ManagedDirectoryPlan& p, QString* error)
+bool validPlanPaths(const ManagedDirectoryPlan& p, QString* error, bool helperOutside = true)
 {
     const QString parent = parentOf(p);
     if (!hex64(p.nonce) || !localAbsolute(p.installedDirectory) || !localAbsolute(p.stagedDirectory)
@@ -179,7 +179,7 @@ bool validPlanPaths(const ManagedDirectoryPlan& p, QString* error)
     if (!localAbsolute(helper))
         return refuse(error, "cannot identify transaction helper path");
     for (int i = 0; i < roots.size(); ++i) {
-        if (inside(helper, roots[i]))
+        if (helperOutside && inside(helper, roots[i]))
             return refuse(error, "transaction helper must run outside application directories");
         for (int j = i+1; j < roots.size(); ++j)
             if (overlap(roots[i], roots[j])) return refuse(error,"application paths overlap");
@@ -269,6 +269,14 @@ bool renameExclusive(const QString& source, const QString& destination)
         && MoveFileExW(win(source).c_str(),win(destination).c_str(),MOVEFILE_WRITE_THROUGH);
 }
 } // namespace
+bool validateManagedStagingPlan(const ManagedDirectoryPlan& plan, QString* error)
+{
+    return validPlanPaths(plan,error,false);
+}
+bool verifyManagedDirectory(const QString& directory, const QList<ManagedFile>& inventory)
+{
+    return managedTree(directory,inventory);
+}
 WindowsManagedTransaction::WindowsManagedTransaction(const ManagedDirectoryPlan& plan)
     : m_plan(plan) {}
 QString WindowsManagedTransaction::backupDirectory() const { return backup(m_plan); }

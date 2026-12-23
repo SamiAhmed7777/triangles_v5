@@ -53,6 +53,17 @@ std::unique_ptr<CTxDBBase> MakeChainDB(const char* pszMode)
     return nullptr;
 }
 
+bool SyncOpenChainDBForUpdateShutdown()
+{
+    switch (ResolveChainDbKind()) {
+    case ChainDbKind::LevelDB:
+        return CTxDB::SyncOpenForUpdateShutdown();
+    case ChainDbKind::RocksDB:
+        return CRocksTxDB::SyncOpenForUpdateShutdown();
+    }
+    return false;
+}
+
 bool IsRocksDbChainBackend()
 {
     return ResolveChainDbKind() == ChainDbKind::RocksDB;
