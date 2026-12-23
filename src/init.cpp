@@ -1301,7 +1301,10 @@ bool AppInit2()
             printf("Bootstrap: no blockchain data found; remote bootstrap is disabled unless -bootstrap is set.\n");
         }
 
-    if (wantsBootstrap)
+    // Only bootstrap when there is no chain database yet: with -bootstrap on
+    // every start the node would re-download the block file and re-index the
+    // whole chain each time it is restarted.
+    if (wantsBootstrap && needsBootstrap)
     {
         int64_t nBootstrapStart = GetTimeMillis();
         fs::path dataPath = GetDataDir();
