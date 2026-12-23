@@ -14,6 +14,7 @@ extern std::string strWalletFileName;
 void StartShutdown();
 void MarkShutdownFailure();
 int ShutdownExitCode();
+bool ShutdownCompletedNormally();
 bool ShutdownRequested();
 void Shutdown(void* parg);
 bool AppInit2();

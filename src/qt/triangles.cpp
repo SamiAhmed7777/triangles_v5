@@ -10,6 +10,9 @@
 
 #include "introdialog.h"
 #include "init.h"
+#ifdef _WIN32
+#include "update/windows_shutdown_handoff.h"
+#endif
 #include "ui_interface.h"
 #include "qtipcserver.h"
 
@@ -272,6 +275,17 @@ int main(int argc, char *argv[])
     } catch (...) {
         handleRunawayException(NULL);
     }
+#ifdef _WIN32
+    // This is the normal Qt return path, after model destruction, core
+    // shutdown and the wallet window scope. A watchdog never reaches here.
+    // There is no armed session until a separately reviewed installer
+    // prepares one; ordinary launches and closes have no side effects.
+    auto& updateHandoff = update::classicWindowsUpdateHandoff();
+    if (updateHandoff.isArmed()) {
+        if (!updateHandoff.finish(ShutdownCompletedNormally()))
+            MarkShutdownFailure();
+    }
+#endif
     // A failed database flush is not a successful process exit. An updater
     // must never interpret a shutdown failure as permission to install.
     return ShutdownExitCode();

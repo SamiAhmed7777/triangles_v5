@@ -184,6 +184,11 @@ int ShutdownExitCode()
     return g_shutdownStatus.ExitCode();
 }
 
+bool ShutdownCompletedNormally()
+{
+    return g_shutdownStatus.CompletedNormally();
+}
+
 std::unique_ptr<CWallet> pwalletMain;
 CClientUIInterface uiInterface;
 std::string strWalletFileName;
@@ -230,8 +235,9 @@ void ExitTimeout(void* parg)
 {
 #ifdef WIN32
     MilliSleep(5000);
-    ExitProcess(static_cast<UINT>(
-        g_shutdownStatus.ExitCode()));
+    // A forced process exit is not a normal return, even if wallet flushing
+    // appeared successful. A detached update helper must refuse this exit.
+    ExitProcess(EXIT_FAILURE);
 #endif
 }
 
@@ -376,6 +382,7 @@ void Shutdown(void* parg)
     {
         fShutdown = true;
 
+        bool deferredStopped = false;
         int64_t nDeferredWaitStart = GetTimeMillis();
         while (true)
         {
@@ -384,7 +391,11 @@ void Shutdown(void* parg)
                 LOCK(cs_DeferredStartup);
                 fDeferredRunning = fDeferredStartupRunning;
             }
-            if (!fDeferredRunning || GetTimeMillis() - nDeferredWaitStart > 5000)
+            if (!fDeferredRunning) {
+                deferredStopped = true;
+                break;
+            }
+            if (GetTimeMillis() - nDeferredWaitStart > 5000)
                 break;
             MilliSleep(50);
         }
@@ -393,7 +404,7 @@ void Shutdown(void* parg)
 
         // Stop network threads FIRST so nothing references Tor objects
         nTransactionsUpdated++;
-        StopNode();
+        const bool nodeStopped = StopNode();
 
         if (pScriptCheckQueue)
         {
@@ -453,7 +464,17 @@ void Shutdown(void* parg)
                    pidFileError.message().c_str());
         UnregisterWallet(pwalletMain.get());
         pwalletMain.reset();
-        // DB is flushed and wallet saved - safe to force-exit if something hangs
+        // A normal-return receipt is a separate affirmative outcome: the
+        // deferred job and tracked node workers must actually have stopped.
+        // This does not establish full chain-backend durability or authorize
+        // package installation. Forced exits never masquerade as this path.
+        bool trackedWorkersStopped = nodeStopped && deferredStopped;
+        for (int running : vnThreadsRunning) {
+            if (running != 0)
+                trackedWorkersStopped = false;
+        }
+        if (trackedWorkersStopped && ShutdownExitCode() == EXIT_SUCCESS)
+            g_shutdownStatus.MarkNormalCompletion();
         NewThread(ExitTimeout, nullptr);
         MilliSleep(50);
         printf("Triangles exited\n\n");

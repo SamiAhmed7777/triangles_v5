@@ -607,7 +607,9 @@ if(BUILD_QT)
 
     # Windows resource file (.rc with version info and icon)
     if(WIN32)
-        target_sources(triangles-qt PRIVATE qt/res/triangles-qt.rc)
+        target_sources(triangles-qt PRIVATE qt/res/triangles-qt.rc
+            update/windows_shutdown_handoff.cpp)
+        target_link_libraries(triangles-qt PRIVATE bcrypt)
         # Ensure RC compiler can find clientversion.h
         if(MINGW)
             set_source_files_properties(qt/res/triangles-qt.rc PROPERTIES
