@@ -38,7 +38,6 @@ namespace
 static const unsigned int MAX_HEADER_SYNC_CACHE = 100000;
 static const size_t HEADER_REDUNDANT_PEER_THRESHOLD = 4;
 static const int64_t HEADER_REQUEST_TIMEOUT_MICROS = 60 * 1000000;
-static const int64_t HEADER_REDUNDANT_REQUEST_MICROS = 5 * 1000000;
 static const int64_t HEADER_SYNC_TTL_MICROS = 15 * 60 * 1000000;
 // Backpressure ceiling: how far (in blocks) the header front is allowed to
 // run ahead of the connected chain tip before we stop fetching MORE headers
@@ -52,7 +51,7 @@ int64_t nLastNewHeaderTime = 0;
 
 // O(1) in-flight counter — replaces the O(n) scan in CountInFlight().
 // Incremented when fRequested transitions false→true; decremented when an
-// entry with fRequested==true is erased from mapHeaders.
+// entry with fRequested==true is erased, orphaned or expires.
 static size_t g_nInFlight = 0;
 }
 
@@ -523,7 +522,6 @@ unsigned int CSyncManager::QueueBlocksParallel(unsigned int nWindow)
         return 0;
 
     const int64_t nNow = GetTime() * 1000000;
-    unsigned int nInFlight = CountInFlight();
     unsigned int nQueued = 0;
     unsigned int nPeerIndex = 0;
 
@@ -589,6 +587,22 @@ unsigned int CSyncManager::QueueBlocksParallel(unsigned int nWindow)
         }
     }
 
+    // Expire stale requests BEFORE applying either window cap. A disconnected
+    // or slow peer may never return a block. Counting its request forever
+    // pins the entire window; the loop below then exits before inspecting
+    // any timed-out header, and backpressure also stops header refill.
+    for (auto& entry : mapHeaders)
+    {
+        HeaderNode& header = entry.second;
+        if (header.fRequested && nNow - header.nLastRequestTime >= nAdaptiveTimeout)
+        {
+            header.fRequested = false;
+            header.pnodeLastRequest = nullptr;
+            --g_nInFlight;
+        }
+    }
+    const unsigned int nInFlight = CountInFlight();
+
     // Phase 1.5: per-peer inflight counting via HeaderNode.pnodeLastRequest.
     // Skip a peer if they're at their share of the global window. This caps the
     // damage a single .onion peer can do if they're feeding low-quality blocks.
@@ -620,15 +634,9 @@ unsigned int CSyncManager::QueueBlocksParallel(unsigned int nWindow)
         if (mi->second.fOrphaned)
             continue;
 
-        bool fNeedsRequest = false;
-        if (!mi->second.fRequested)
-            fNeedsRequest = true;
-        else if (nNow - mi->second.nLastRequestTime >= nAdaptiveTimeout)
-            fNeedsRequest = true;
-        else if (nNow - mi->second.nLastRequestTime >= HEADER_REDUNDANT_REQUEST_MICROS)
-            fNeedsRequest = true;
-
-        if (!fNeedsRequest)
+        // Expiration above converts timed-out slots back to unrequested.
+        // Do not duplicate outstanding requests or charge them twice.
+        if (mi->second.fRequested)
             continue;
 
         // Phase 1.5: skip peers that are at their share of the global window. We
@@ -667,16 +675,10 @@ unsigned int CSyncManager::QueueBlocksParallel(unsigned int nWindow)
                 pnode2->AskFor(CInv(MSG_BLOCK, *it));
         }
 
-        if (!mi->second.fRequested || nNow - mi->second.nLastRequestTime >= HEADER_REQUEST_TIMEOUT_MICROS)
-        {
-            if (!mi->second.fRequested)
-            {
-                mi->second.nFirstRequestTime = nNow;
-                ++g_nInFlight;
-            }
-            mi->second.fRequested = true;
-            mi->second.nLastRequestTime = nNow;
-        }
+        mi->second.nFirstRequestTime = nNow;
+        mi->second.nLastRequestTime = nNow;
+        mi->second.fRequested = true;
+        ++g_nInFlight;
 
         ++nQueued;
         ++nPeerIndex;
