@@ -42,15 +42,78 @@ RequestExecutionLevel user
 
 !insertmacro MUI_LANGUAGE "English"
 
+Var StageOnly
+
+; A future authenticated update coordinator can ask this signed setup
+; package to extract into a fresh nonce-derived temporary directory only.
+; It must still verify metadata, wait for clean shutdown, validate staged
+; files and perform the reviewed journaled swap. This is not installation.
+Function .onInit
+  StrCpy $StageOnly "0"
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/TRI_STAGE_ONLY" $1
+  IfErrors regular_install
+  ; Recognized stage switch must obey one exact silent command contract.
+  ; No /D or other caller-controlled path; malformed stage requests never
+  ; fall back to a normal install.
+  IfSilent stage_parse stage_invalid
+stage_parse:
+  StrCpy $2 $0 19
+  StrCmpS $2 "/S /TRI_STAGE_ONLY=" 0 stage_invalid
+  StrCpy $1 $0 "" 19
+  StrLen $2 $1
+  IntCmp $2 64 stage_nonce_start stage_invalid stage_invalid
+stage_nonce_start:
+  StrCpy $3 0
+stage_next:
+  IntCmp $3 64 stage_create stage_char stage_invalid
+stage_char:
+  StrCpy $4 $1 1 $3
+  StrCpy $5 0
+stage_hex_next:
+  IntCmp $5 16 stage_invalid stage_hex_char stage_invalid
+stage_hex_char:
+  StrCpy $6 "0123456789abcdef" 1 $5
+  StrCmpS $4 $6 stage_hex_ok
+  IntOp $5 $5 + 1
+  Goto stage_hex_next
+stage_hex_ok:
+  IntOp $3 $3 + 1
+  Goto stage_next
+stage_create:
+  StrCpy $INSTDIR "$TEMP\TRI-Classic-Stage-$1"
+  ; CreateDirectoryW atomically refuses an existing destination. Do not
+  ; delete/reuse a previous stage even if a nonce was repeated.
+  System::Call 'kernel32::CreateDirectoryW(w "$INSTDIR", p 0) i.r0'
+  StrCmp $0 0 stage_invalid
+  StrCpy $StageOnly "1"
+  ClearErrors
+  Return
+stage_invalid:
+  SetErrorLevel 10
+  Abort
+regular_install:
+  ClearErrors
+FunctionEnd
+
 Section "Install"
+  ClearErrors
   SetOutPath "$INSTDIR"
 
   ; Wallet + Qt DLLs (prepared by the Package step into dist/)
   File /r "..\..\dist\*.*"
+  IfErrors 0 wallet_payload_done
+  StrCmp $StageOnly "1" stage_payload_failed
+wallet_payload_done:
 
   ; Tor binary + data (prepared by Download Tor step into tor-files/)
   SetOutPath "$INSTDIR\tor"
   File /r "..\..\tor-files\*.*"
+  IfErrors 0 tor_payload_done
+  StrCmp $StageOnly "1" stage_payload_failed
+tor_payload_done:
+  StrCmp $StageOnly "1" stage_payload_finish
 
   ; Create data directory
   CreateDirectory "$APPDATA\Triangles"
@@ -92,6 +155,22 @@ legacy_shared_done:
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPNAME}" "EstimatedSize" "$0"
+  Goto install_done
+
+stage_payload_finish:
+  ; Extraction mode never writes registry, shortcuts, or wallet data; no
+  ; installer UI or application relaunch. The uninstaller itself is merely
+  ; a staged application file, not executed.
+  ClearErrors
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+  IfErrors stage_payload_failed
+  SetErrorLevel 0
+  Goto install_done
+stage_payload_failed:
+  ; Preserve partial stage for caller to diagnose; never delete old app data.
+  SetErrorLevel 11
+  Abort
+install_done:
 SectionEnd
 
 Section "Uninstall"

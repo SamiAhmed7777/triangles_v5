@@ -2,7 +2,7 @@ name: Installer branding acceptance
 on:
   pull_request:
   push:
-    branches: [master, main]
+    branches: [master, main, 'verify/classic-nsis-stage-only']
 permissions:
   contents: read
 jobs:
@@ -79,6 +79,33 @@ jobs:
           Assert-Present $otherNew
           $data = Join-Path $env:APPDATA 'Triangles\wallet.dat'
           Set-Content $data 'disposable-wallet-marker'
+
+          # Stage extraction must not be an upgrade, even with a live installed
+          # application and wallet marker in this disposable runner profile.
+          Set-Content -NoNewline $target 'disposable-installed-executable-marker'
+          $beforeRegistry = (Get-ItemProperty $arp).DisplayVersion
+          $beforeShortcut = (Get-FileHash (Join-Path $newFolder "$display.lnk")).Hash
+          $nonce = [Guid]::NewGuid().ToString('N') + [Guid]::NewGuid().ToString('N')
+          $stage = Join-Path $env:TEMP "TRI-Classic-Stage-$nonce"
+          Assert-Absent $stage
+          $staged = Start-Process -FilePath $setup -ArgumentList @('/S',"/TRI_STAGE_ONLY=$nonce") -Wait -PassThru
+          if ($staged.ExitCode -ne 0) { throw "Stage extraction failed: $($staged.ExitCode)" }
+          Assert-Present (Join-Path $stage 'triangles-qt.exe')
+          Assert-Present (Join-Path $stage 'tor\fixture.txt')
+          Assert-Present (Join-Path $stage 'uninstall.exe')
+          Assert-Absent (Join-Path $stage 'wallet.dat')
+          if ((Get-FileHash (Join-Path $stage 'triangles-qt.exe')).Hash -ne (Get-FileHash dist\triangles-qt.exe).Hash) { throw 'Stage payload mismatch' }
+          Set-Content -NoNewline (Join-Path $stage 'stage-marker.txt') 'do not overwrite'
+          $reused = Start-Process -FilePath $setup -ArgumentList @('/S',"/TRI_STAGE_ONLY=$nonce") -Wait -PassThru
+          if ($reused.ExitCode -eq 0) { throw 'Existing stage unexpectedly accepted' }
+          if ((Get-Content (Join-Path $stage 'stage-marker.txt')) -ne 'do not overwrite') { throw 'Existing stage was altered' }
+          $invalid = Start-Process -FilePath $setup -ArgumentList @('/S','/TRI_STAGE_ONLY=bad') -Wait -PassThru
+          if ($invalid.ExitCode -eq 0) { throw 'Malformed stage request unexpectedly accepted' }
+          if ((Get-Content $target) -ne 'disposable-installed-executable-marker') { throw 'Staging overwrote live application' }
+          if ((Get-ItemProperty $arp).DisplayVersion -ne $beforeRegistry) { throw 'Staging changed installed registry metadata' }
+          if ((Get-FileHash (Join-Path $newFolder "$display.lnk")).Hash -ne $beforeShortcut) { throw 'Staging changed shortcut' }
+          if ((Get-Content $data) -ne 'disposable-wallet-marker') { throw 'Staging changed wallet fixture' }
+          Write-Host 'PASS: nonce-derived stage-only extraction; collision and malformed requests refuse without altering installed app, registration or wallet'
           Install-Fixture
           if ((Get-Content $data) -ne 'disposable-wallet-marker') { throw 'Upgrade changed wallet fixture' }
           Uninstall-Fixture
