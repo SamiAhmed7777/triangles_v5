@@ -10,6 +10,7 @@
 #include "json/json_compat.h"
 
 #include "main.h"
+#include "atomic_swap_timelock_spec.h"
 #include "wallet.h"
 
 using namespace std;
@@ -115,6 +116,142 @@ read_json(const std::string& filename)
 }
 
 BOOST_AUTO_TEST_SUITE(script_tests)
+
+// Cross-client numeric readiness vectors: never used in the consensus path.
+
+BOOST_AUTO_TEST_CASE(legacy_nop2_remains_unassigned)
+{
+    CTransaction tx;
+    const CScript script = CScript() << OP_NOP2 << OP_1;
+    BOOST_CHECK(VerifyScript(CScript(), script, tx, 0, SIGHASH_NONE));
+}
+
+BOOST_AUTO_TEST_CASE(atomic_swap_timelock_reference)
+{
+    using atomic_swap_spec::LockTimeSatisfied;
+    constexpr uint32_t nonfinal = 0xfffffffeU;
+    BOOST_CHECK(LockTimeSatisfied(0, 0, nonfinal));
+    BOOST_CHECK(LockTimeSatisfied(100, 100, nonfinal));
+    BOOST_CHECK(!LockTimeSatisfied(101, 100, nonfinal));
+    BOOST_CHECK(!LockTimeSatisfied(-1, 100, nonfinal));
+    BOOST_CHECK(!LockTimeSatisfied(100, 100, 0xffffffffU));
+    BOOST_CHECK(!LockTimeSatisfied(100, 500000000U, nonfinal));
+    BOOST_CHECK(!LockTimeSatisfied(500000000, 499999999U, nonfinal));
+    BOOST_CHECK(LockTimeSatisfied(500000000, 500000000U, nonfinal));
+    BOOST_CHECK(LockTimeSatisfied(4294967295LL, 4294967295U, nonfinal));
+    BOOST_CHECK(!LockTimeSatisfied(4294967296LL, 4294967295U, nonfinal));
+}
+
+
+
+
+BOOST_AUTO_TEST_CASE(atomic_swap_operand_reference)
+{
+    using namespace atomic_swap_spec;
+    const std::vector<uint32_t> sequences{0xfffffffeU, 0xffffffffU};
+    BOOST_CHECK(!CheckOperand({}, 100, sequences, 0));
+    BOOST_CHECK(CheckOperand({{}}, 0, sequences, 0));
+    BOOST_CHECK(CheckOperand({{100}}, 100, sequences, 0));
+    BOOST_CHECK(!CheckOperand({{101}}, 100, sequences, 0));
+    BOOST_CHECK(!CheckOperand({{0x81}}, 100, sequences, 0));
+    BOOST_CHECK(CheckOperand({{0x80}}, 0, sequences, 0));
+    BOOST_CHECK(!CheckOperand({{100}}, 100, sequences, 1));
+    BOOST_CHECK(!CheckOperand({{100}}, 100, sequences, 2));
+    BOOST_CHECK(!CheckOperand({{1, 0, 0, 0, 0, 0}}, 100, sequences, 0));
+    BOOST_CHECK(CheckOperand({{0xff, 0xff, 0xff, 0xff, 0}}, 0xffffffffU, sequences, 0));
+    const std::vector<std::vector<uint8_t>> stack{{42}, {100}};
+    BOOST_CHECK(CheckOperand(stack, 100, sequences, 0));
+    BOOST_CHECK((stack == std::vector<std::vector<uint8_t>>{{42}, {100}}));
+}
+
+// Synthetic transaction tests exercise the actual Classic finality method.
+// No wallet, funds, script outputs, RPC, or network.
+BOOST_AUTO_TEST_CASE(atomic_swap_refund_finality_boundary)
+{
+    CTransaction tx;
+    tx.vin.resize(1);
+    tx.vin[0].nSequence = 0xfffffffeU;
+    tx.nLockTime = 100;
+    BOOST_CHECK(!tx.IsFinal(99, 1700000000));
+    BOOST_CHECK(!tx.IsFinal(100, 1700000000));
+    BOOST_CHECK(tx.IsFinal(101, 1700000000));
+    tx.nLockTime = 1700000000U;
+    BOOST_CHECK(!tx.IsFinal(100, 1699999999));
+    BOOST_CHECK(!tx.IsFinal(100, 1700000000));
+    BOOST_CHECK(tx.IsFinal(100, 1700000001));
+}
+
+
+
+// Stage 3: identical fixed wire fixture in TRI7's atomic_swap_timelock_spec.rs.
+// Deliberately no outputs or signatures: this is not an admissible payment.
+BOOST_AUTO_TEST_CASE(atomic_swap_restored_refund_wire_fixture)
+{
+    const std::vector<unsigned char> fixture{
+        0x01, 0x00, 0x00, 0x00, 0x00, 0xf1, 0x53, 0x65, 0x02, 0x11, 0x11, 0x11,
+        0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+        0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+        0x11, 0x11, 0x11, 0x11, 0x11, 0x07, 0x00, 0x00, 0x00, 0x00, 0xfe, 0xff,
+        0xff, 0xff, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
+        0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
+        0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x09, 0x00,
+        0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x65, 0xcd, 0x1d,
+    };
+    const std::string expected(reinterpret_cast<const char*>(fixture.data()), fixture.size());
+    CDataStream input(expected.data(), expected.data() + expected.size(), SER_NETWORK, CLIENT_VERSION);
+    CTransaction restored;
+    input >> restored;
+    BOOST_REQUIRE(input.empty());
+    BOOST_CHECK_EQUAL(restored.nVersion, 1);
+    BOOST_CHECK_EQUAL(restored.nTime, 1700000000U);
+    BOOST_REQUIRE_EQUAL(restored.vin.size(), 2U);
+    BOOST_CHECK(restored.vout.empty());
+    BOOST_CHECK_EQUAL(restored.vin[0].prevout.n, 7U);
+    BOOST_CHECK_EQUAL(restored.vin[1].prevout.n, 9U);
+    BOOST_CHECK_EQUAL(restored.vin[0].nSequence, 0xfffffffeU);
+    BOOST_CHECK_EQUAL(restored.vin[1].nSequence, 0xffffffffU);
+    BOOST_CHECK_EQUAL(restored.nLockTime, 500000000U);
+    BOOST_CHECK_EQUAL(restored.GetHash().ToString(),
+                      "9436a83a1cab52b9435cb61bbeafeb40323a84b3b97e5e7d367e2adabc12e87e");
+    CDataStream encoded(SER_NETWORK, CLIENT_VERSION);
+    encoded << restored;
+    BOOST_CHECK(encoded.str() == expected);
+
+    // Simulate re-evaluating a restored record at an earlier candidate time.
+    // This exercises actual transaction finality, NOT script refund semantics.
+    BOOST_CHECK(!restored.IsFinal(100, 499999999));
+    BOOST_CHECK(!restored.IsFinal(100, 500000000));
+    BOOST_CHECK(restored.IsFinal(100, 500000001));
+    BOOST_CHECK(!restored.IsFinal(100, 500000000));
+    restored.nLockTime = 499999999U;
+    BOOST_CHECK(!restored.IsFinal(499999998, 1700000000));
+    BOOST_CHECK(!restored.IsFinal(499999999, 1700000000));
+    BOOST_CHECK(restored.IsFinal(500000000, 1700000000));
+    BOOST_CHECK(!restored.IsFinal(499999999, 1700000000));
+
+    // Test-only operand checks use the selected input, not another input.
+    const std::vector<uint32_t> sequences{restored.vin[0].nSequence, restored.vin[1].nSequence};
+    const std::vector<std::vector<uint8_t>> operand{{0x00, 0x65, 0xcd, 0x1d}};
+    BOOST_CHECK(atomic_swap_spec::CheckOperand(operand, 500000000U, sequences, 0));
+    BOOST_CHECK(!atomic_swap_spec::CheckOperand(operand, 500000000U, sequences, 1));
+    BOOST_CHECK(!atomic_swap_spec::CheckOperand(operand, 499999999U, sequences, 0));
+
+    // A truncated locktime must not deserialize as a complete record.
+    for (size_t missing = 1; missing <= 4; ++missing) {
+        CDataStream truncated(expected.data(), expected.data() + expected.size() - missing,
+                              SER_NETWORK, CLIENT_VERSION);
+        CTransaction incomplete;
+        BOOST_CHECK_THROW(truncated >> incomplete, std::ios_base::failure);
+    }
+    // A complete transaction can be a prefix of a larger stream; an isolated
+    // record consumer must check that nothing is left over.
+    const std::string withTrailing = expected + 'x';
+    CDataStream trailing(withTrailing.data(), withTrailing.data() + withTrailing.size(),
+                         SER_NETWORK, CLIENT_VERSION);
+    CTransaction prefix;
+    trailing >> prefix;
+    BOOST_CHECK_EQUAL(trailing.size(), 1U);
+}
 
 BOOST_AUTO_TEST_CASE(script_valid)
 {

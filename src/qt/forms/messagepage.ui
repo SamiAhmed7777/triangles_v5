@@ -307,7 +307,7 @@
    <item>
     <widget class="QLabel" name="labelExplanation">
      <property name="text">
-      <string>These are your sent and received encrypted messages. Click on an item to read it.</string>
+      <string>These are your sent and received encrypted messages. Click on an item to read it. Exchange offers are not atomic settlements; do not assume funds are protected by a swap contract.</string>
      </property>
      <property name="textFormat">
       <enum>Qt::PlainText</enum>
