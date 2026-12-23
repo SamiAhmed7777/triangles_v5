@@ -41,7 +41,8 @@ private:
     std::filesystem::path pathEnv;
     std::string strPath;
 
-    void EnvShutdown();
+    bool m_flushFailed = false;
+    bool EnvShutdown();
 
 public:
     mutable CCriticalSection cs_db;
@@ -73,8 +74,10 @@ public:
     bool Salvage(std::string strFile, bool fAggressive, std::vector<KeyValPair>& vResult);
 
     bool Open(std::filesystem::path pathEnv_);
-    void Close();
-    void Flush(bool fShutdown);
+    bool Close();
+    // Reports shutdown failure, including an active database reference or I/O error.
+    // Once a flush fails, the result stays failed until a new environment opens.
+    bool Flush(bool fShutdown);
     void CheckpointLSN(std::string strFile);
     void SetDetach(bool fDetachDB_) { fDetachDB = fDetachDB_; }
     bool GetDetach() { return fDetachDB; }

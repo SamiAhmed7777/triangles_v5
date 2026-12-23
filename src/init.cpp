@@ -10,6 +10,7 @@
 #include "net.h"
 #include "netbase.h"
 #include "init.h"
+#include "shutdownstatus.h"
 #include "util.h"
 #include "ui_interface.h"
 #include "checkpoints.h"
@@ -77,7 +78,7 @@ using namespace std;
 namespace fs = std::filesystem;
 
 namespace {
-std::atomic<int> g_shutdownExitCode{EXIT_SUCCESS};
+ShutdownStatus g_shutdownStatus;
 
 // Acquire an exclusive, non-blocking advisory lock on the datadir .lock file
 // and hold it for the lifetime of the process. Replaces
@@ -175,7 +176,12 @@ bool EnsureOwnerOnlyFile(const std::filesystem::path& path, std::string& error)
 
 void MarkShutdownFailure()
 {
-    g_shutdownExitCode.store(EXIT_FAILURE, std::memory_order_relaxed);
+    g_shutdownStatus.MarkFailure();
+}
+
+int ShutdownExitCode()
+{
+    return g_shutdownStatus.ExitCode();
 }
 
 std::unique_ptr<CWallet> pwalletMain;
@@ -225,7 +231,7 @@ void ExitTimeout(void* parg)
 #ifdef WIN32
     MilliSleep(5000);
     ExitProcess(static_cast<UINT>(
-        g_shutdownExitCode.load(std::memory_order_relaxed)));
+        g_shutdownStatus.ExitCode()));
 #endif
 }
 
@@ -436,8 +442,10 @@ void Shutdown(void* parg)
             printf("Shutdown: persisting wallet best-block marker at height %d\n", pindexBest->nHeight);
             pwalletMain->SetBestChain(CBlockLocator(pindexBest));
         }
-        bitdb.Flush(false);
-        bitdb.Flush(true);
+        if (!bitdb.Flush(false))
+            MarkShutdownFailure();
+        if (!bitdb.Flush(true))
+            MarkShutdownFailure();
         std::error_code pidFileError;
         fs::remove(GetPidFile(), pidFileError);
         if (pidFileError)
@@ -452,7 +460,7 @@ void Shutdown(void* parg)
         fExit = true;
 #ifndef QT_GUI
         // ensure non-UI client gets exited here, but let Triangles-Qt reach 'return 0;' in triangles.cpp
-        exit(g_shutdownExitCode.load(std::memory_order_relaxed));
+        exit(g_shutdownStatus.ExitCode());
 #endif
     }
     else

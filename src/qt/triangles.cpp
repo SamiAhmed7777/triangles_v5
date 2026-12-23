@@ -270,6 +270,8 @@ int main(int argc, char *argv[])
     } catch (...) {
         handleRunawayException(NULL);
     }
-    return 0;
+    // A failed database flush is not a successful process exit. An updater
+    // must never interpret a shutdown failure as permission to install.
+    return ShutdownExitCode();
 }
 #endif // TRIANGLES_QT_TEST

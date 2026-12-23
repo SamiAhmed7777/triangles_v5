@@ -2,6 +2,8 @@
 
 #include "main.h"
 #include "wallet.h"
+#include "db.h"
+#include "shutdownstatus.h"
 
 // how many times to run all the tests to have a chance to catch errors that only show up with particular random shuffles
 #define RUN_TESTS 100
@@ -389,4 +391,39 @@ BOOST_AUTO_TEST_CASE(abandon_not_from_me_returns_false)
     wallet_tests::wallet.mapWallet.erase(hash);
 }
 
+BOOST_AUTO_TEST_SUITE_END()
+
+
+BOOST_AUTO_TEST_SUITE(wallet_shutdown_status_tests)
+BOOST_AUTO_TEST_CASE(shutdown_failure_exit_code_is_latched)
+{
+    ShutdownStatus status;
+    BOOST_CHECK_EQUAL(status.ExitCode(), EXIT_SUCCESS);
+    status.MarkFailure();
+    BOOST_CHECK_EQUAL(status.ExitCode(), EXIT_FAILURE);
+    status.MarkFailure();
+    BOOST_CHECK_EQUAL(status.ExitCode(), EXIT_FAILURE);
+}
+BOOST_AUTO_TEST_CASE(mock_environment_clean_shutdown_reports_success)
+{
+    CDBEnv env;
+    env.MakeMock();
+    BOOST_CHECK(env.Flush(false));
+    BOOST_CHECK(env.Flush(true));
+    BOOST_CHECK(env.Flush(true));
+}
+
+BOOST_AUTO_TEST_CASE(mock_environment_live_reference_blocks_clean_shutdown)
+{
+    CDBEnv env;
+    env.MakeMock();
+    env.mapFileUseCount["synthetic-wallet"] = 1;
+    BOOST_CHECK(env.Flush(false));
+    BOOST_CHECK(!env.Flush(true));
+    // No real wallet or files; once the synthetic holder is gone, cleanup
+    // can finish, but the incomplete-shutdown failure stays latched.
+    env.mapFileUseCount.clear();
+    BOOST_CHECK(!env.Flush(true));
+    BOOST_CHECK(!env.Flush(true));
+}
 BOOST_AUTO_TEST_SUITE_END()

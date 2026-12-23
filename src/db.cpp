@@ -29,17 +29,27 @@ unsigned int nWalletDBUpdated;
 
 CDBEnv bitdb;
 
-void CDBEnv::EnvShutdown()
+bool CDBEnv::EnvShutdown()
 {
+    LOCK(cs_db);
     if (!fDbEnvInit)
-        return;
+        return !m_flushFailed;
 
     fDbEnvInit = false;
     int ret = dbenv.close(0);
-    if (ret != 0)
+    if (ret != 0) {
         printf("EnvShutdown exception: %s (%d)\n", DbEnv::strerror(ret), ret);
-    if (!fMockDb)
-        DbEnv((u_int32_t)0).remove(strPath.c_str(), 0);
+        m_flushFailed = true;
+    }
+    // On I/O failure preserve the environment and its recovery logs.
+    if (!fMockDb && !m_flushFailed) {
+        ret = DbEnv((u_int32_t)DB_CXX_NO_EXCEPTIONS).remove(strPath.c_str(), 0);
+        if (ret != 0) {
+            printf("EnvShutdown remove failed: %s (%d)\n", DbEnv::strerror(ret), ret);
+            m_flushFailed = true;
+        }
+    }
+    return !m_flushFailed;
 }
 
 CDBEnv::CDBEnv() : dbenv(DB_CXX_NO_EXCEPTIONS)
@@ -53,9 +63,9 @@ CDBEnv::~CDBEnv()
     EnvShutdown();
 }
 
-void CDBEnv::Close()
+bool CDBEnv::Close()
 {
-    EnvShutdown();
+    return EnvShutdown();
 }
 
 bool CDBEnv::Open(fs::path pathEnv_)
@@ -110,6 +120,7 @@ bool CDBEnv::Open(fs::path pathEnv_)
 
     fDbEnvInit = true;
     fMockDb = false;
+    m_flushFailed = false;
 
     return true;
 }
@@ -147,6 +158,7 @@ void CDBEnv::MakeMock()
 
     fDbEnvInit = true;
     fMockDb = true;
+    m_flushFailed = false;
 }
 
 CDBEnv::VerifyResult CDBEnv::Verify(std::string strFile, bool (*recoverFunc)(CDBEnv& dbenv, std::string strFile))
@@ -335,7 +347,11 @@ void CDBEnv::CloseDb(const string& strFile)
         {
             // Close the database handle
             Db* pdb = mapDb[strFile];
-            pdb->close(0);
+            int ret = pdb->close(0);
+            if (ret != 0) {
+                printf("CloseDb failed: %s (%d)\n", DbEnv::strerror(ret), ret);
+                m_flushFailed = true;
+            }
             delete pdb;
             mapDb[strFile] = nullptr;
         }
@@ -445,16 +461,16 @@ bool CDB::Rewrite(const string& strFile, const char* pszSkip)
 }
 
 
-void CDBEnv::Flush(bool fShutdown)
+bool CDBEnv::Flush(bool fShutdown)
 {
+    LOCK(cs_db);
     int64_t nStart = GetTimeMillis();
     // Flush log data to the actual data file
     //  on all files that are not in use
     printf("Flush(%s)%s\n", fShutdown ? "true" : "false", fDbEnvInit ? "" : " db not started");
     if (!fDbEnvInit)
-        return;
+        return !m_flushFailed;
     {
-        LOCK(cs_db);
         map<string, int>::iterator mi = mapFileUseCount.begin();
         while (mi != mapFileUseCount.end())
         {
@@ -466,11 +482,20 @@ void CDBEnv::Flush(bool fShutdown)
                 // Move log data to the dat file
                 CloseDb(strFile);
                 printf("%s checkpoint\n", strFile.c_str());
-                dbenv.txn_checkpoint(0, 0, 0);
-                if (!IsChainFile(strFile) || fDetachDB) {
+                int ret = dbenv.txn_checkpoint(0, 0, 0);
+                if (ret != 0) {
+                    printf("DBFlush checkpoint failed: %s (%d)\n", DbEnv::strerror(ret), ret);
+                    m_flushFailed = true;
+                }
+                if (!m_flushFailed && (!IsChainFile(strFile) || fDetachDB)) {
                     printf("%s detach\n", strFile.c_str());
-                    if (!fMockDb)
-                        dbenv.lsn_reset(strFile.c_str(), 0);
+                    if (!fMockDb) {
+                        ret = dbenv.lsn_reset(strFile.c_str(), 0);
+                        if (ret != 0) {
+                            printf("DBFlush detach failed: %s (%d)\n", DbEnv::strerror(ret), ret);
+                            m_flushFailed = true;
+                        }
+                    }
                 }
                 printf("%s closed\n", strFile.c_str());
                 mapFileUseCount.erase(mi++);
@@ -481,13 +506,25 @@ void CDBEnv::Flush(bool fShutdown)
         printf("DBFlush(%s)%s ended %15" PRId64 "ms\n", fShutdown ? "true" : "false", fDbEnvInit ? "" : " db not started", GetTimeMillis() - nStart);
         if (fShutdown)
         {
-            char** listp;
             if (mapFileUseCount.empty())
             {
-                dbenv.log_archive(&listp, DB_ARCH_REMOVE);
+                // Do not remove recovery logs if any earlier database flush failed.
+                if (!fMockDb && !m_flushFailed) {
+                    char** listp = nullptr;
+                    int ret = dbenv.log_archive(&listp, DB_ARCH_REMOVE);
+                    if (ret != 0) {
+                        printf("DBFlush archive failed: %s (%d)\n", DbEnv::strerror(ret), ret);
+                        m_flushFailed = true;
+                    }
+                }
                 Close();
             }
+            else {
+                printf("DBFlush shutdown incomplete: live database references remain\n");
+                m_flushFailed = true;
+            }
         }
+        return !m_flushFailed;
     }
 }
 
