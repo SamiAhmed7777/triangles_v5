@@ -486,11 +486,6 @@ jobs:
             cp $dll dist/ 2>/dev/null || true
           done
 
-          # Catch anything we missed: scan ldd output for /ucrt64 deps
-          ldd dist/triangles-qt.exe | grep '/ucrt64' | awk '{print $3}' | while read dll; do
-            cp "$dll" dist/ 2>/dev/null || true
-          done
-
           # Write qt.conf so the exe finds plugins relative to itself
           printf '[Paths]\nPlugins = .\n' > dist/qt.conf
 
@@ -506,21 +501,29 @@ jobs:
           # Also copy styles and imageformats for good measure
           for plugdir in styles imageformats; do
             if [ ! -d "dist/$plugdir" ]; then
-              srcdir=$(find /ucrt64 -type d -name "$plugdir" -path "*/plugins/*" 2>/dev/null | head -1)
+              srcdir=$(find /ucrt64 -type d -name "$plugdir" -path "*/plugins/*" -print -quit 2>/dev/null)
               if [ -n "$srcdir" ]; then
                 cp -r "$srcdir" dist/
               fi
             fi
           done
 
-          ldd dist/tri-update-coordinator.exe | grep '/ucrt64' | awk '{print $3}' | while read dll; do
-            cp "$dll" dist/ 2>/dev/null || true
-          done
+          test -s dist/platforms/qwindows.dll
+          bash scripts/ci/package-windows-runtime.sh dist
           strip --strip-all dist/tri-update-coordinator.exe
           strip --strip-all dist/triangles-qt.exe
           echo "=== dist/ contents ==="
-          find dist/ -type f | head -50
+          find dist/ -type f | sed -n '1,50p'
 
+      - name: Verify packaged updater programs load without build-tool PATH
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+          $coordinator = Start-Process -FilePath (Resolve-Path dist\tri-update-coordinator.exe) -Wait -PassThru
+          if ($coordinator.ExitCode -ne 2) { throw "Packaged gated coordinator returned $($coordinator.ExitCode), expected 2" }
+          $verifier = Start-Process -FilePath (Resolve-Path dist\tri-update-verifier.exe) -Wait -PassThru
+          if ($verifier.ExitCode -ne 1) { throw "Packaged verifier returned $($verifier.ExitCode), expected 1 for missing command" }
       - name: Upload portable wallet zip
         # Portable Windows GUI wallet ZIP — what users extract to a folder
         # and run triangles-qt.exe directly. This is what the Chocolatey
