@@ -106,6 +106,16 @@ no real wallets, funds, broadcast, or release publication.
   exercised on disposable files only. A separate installer with verified
   shutdown and platform package handling is still required. Restart installation
   remains disabled.
+  On Windows, the detached shutdown handoff transport uses an inherited
+  exact process handle, private nonce receipt pipe, helper readiness and
+  expected executable identity. The GUI only emits an armed receipt on its
+  normal return after core shutdown, with successful BDB flush and no
+  remaining tracked workers. Forced fallback exits return failure instead of
+  impersonating a normal return. This proves the normal shutdown path, not
+  full chain-backend durability or permission to install. No current GUI
+  action arms a session or enables package installation. A reviewed installer
+  must supply the missing authenticated transactional path, including explicit
+  chain-backend quiescence and data preservation, before using it.
 - **Tests:** synthetic TUF fixtures generated with `python-tuf` 6.0.0
   (`tests/update_tuf/generate_fixtures.py`) cover policy conformance, valid
   selection, expiry, root rotation (valid and missing old signature), signature

@@ -395,6 +395,18 @@ BOOST_AUTO_TEST_SUITE_END()
 
 
 BOOST_AUTO_TEST_SUITE(wallet_shutdown_status_tests)
+BOOST_AUTO_TEST_CASE(shutdown_receipt_requires_affirmative_normal_completion)
+{
+    ShutdownStatus status;
+    BOOST_CHECK(!status.CompletedNormally());
+    status.MarkNormalCompletion();
+    BOOST_CHECK(status.CompletedNormally());
+    status.MarkFailure();
+    BOOST_CHECK(!status.CompletedNormally());
+    status.MarkNormalCompletion();
+    BOOST_CHECK(!status.CompletedNormally());
+}
+
 BOOST_AUTO_TEST_CASE(shutdown_failure_exit_code_is_latched)
 {
     ShutdownStatus status;
