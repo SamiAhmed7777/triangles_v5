@@ -190,15 +190,54 @@ bool checkPayloadIntegrity(quint64 length, const QString &sha256,
 
 QString currentPlatform()
 {
+    const QString architecture = QSysInfo::buildCpuArchitecture();
 #if defined(Q_OS_WIN)
-    return QStringLiteral("windows-x64");
+    return architecture == QStringLiteral("x86_64") ? QStringLiteral("windows-x64") : QString();
 #elif defined(Q_OS_MACOS)
-    return QSysInfo::currentCpuArchitecture().contains(QStringLiteral("arm"))
-        ? QStringLiteral("macos-arm64")
-        : QStringLiteral("macos-x64");
+    return architecture == QStringLiteral("arm64") || architecture == QStringLiteral("aarch64")
+        ? QStringLiteral("macos-arm64") : QString();
+#elif defined(Q_OS_LINUX)
+    return architecture == QStringLiteral("x86_64") ? QStringLiteral("linux-x64") : QString();
 #else
-    return QStringLiteral("linux-x64");
+    return QString();
 #endif
+}
+
+QString productionPackageForPlatform(const QString &platform)
+{
+    if (platform == QStringLiteral("windows-x64"))
+        return QStringLiteral("nsis");
+    if (platform == QStringLiteral("linux-x64"))
+        return QStringLiteral("deb");
+    if (platform == QStringLiteral("macos-arm64"))
+        return QStringLiteral("dmg");
+    return QString();
+}
+
+bool checkPackageTargetName(const QString &platform, const QString &package,
+                            const QString &version, const QString &target,
+                            bool allowSyntheticFixture, QString *err)
+{
+    Version parsed;
+    if (!parseVersion(4, version, parsed, err))
+        return false;
+    const QString expectedPackage = productionPackageForPlatform(platform);
+    QString expected;
+    if (!expectedPackage.isEmpty() && package == expectedPackage) {
+        if (platform == QStringLiteral("windows-x64"))
+            expected = QStringLiteral("Cryptographic-Triangles-%1-win-x64-setup.exe").arg(version);
+        else if (platform == QStringLiteral("linux-x64"))
+            expected = QStringLiteral("cryptographic-triangles_%1_amd64.deb").arg(version);
+        else if (platform == QStringLiteral("macos-arm64"))
+            expected = QStringLiteral("Cryptographic-Triangles-v%1-macos-arm64.dmg").arg(version);
+    } else if (allowSyntheticFixture && !expectedPackage.isEmpty() && package == QStringLiteral("package")) {
+        expected = QStringLiteral("triangles_v5-%1-%2-package.bin").arg(version, platform);
+    }
+    if (expected.isEmpty() || target != expected) {
+        if (err) *err = QStringLiteral("target does not match the supported package and release filename");
+        return false;
+    }
+    return true;
 }
 
 } // namespace update

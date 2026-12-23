@@ -9,6 +9,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QEventLoop>
+#include <QTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -350,6 +352,61 @@ static void testTufScenarios()
     }
 }
 
+static void testForegroundStagingGuards()
+{
+    QTemporaryDir tmp;
+    CHECK(tmp.isValid());
+    auto cfg = fixtureConfig(tmp.path(), QStringLiteral("valid"));
+    UpdateManager mgr(cfg);
+    Release rel;
+    bool available = false;
+    QString err;
+    CHECK_MSG(mgr.checkForUpdates(&rel, &available, &err), err);
+    CHECK(available);
+    if (!available)
+        return;
+
+    // Matching hash and filename alone cannot authorize modified metadata.
+    Release altered = rel;
+    altered.package = "nsis";
+    QString path;
+    CHECK(!mgr.downloadUpdate(altered, &path, &err));
+
+    // A cached offer from another local package/platform is not reusable.
+    auto other = cfg;
+    other.platform = "windows-x64";
+    other.package = "nsis";
+    UpdateManager otherMgr(other);
+    CHECK(otherMgr.loadState());
+    CHECK(!otherMgr.hasPendingRelease());
+
+    // If the helper disappeared after the check, the foreground async
+    // transfer must report failure and release the UI busy state.
+    auto missing = cfg;
+    missing.verifierPath = tmp.filePath("absent-verifier");
+    UpdateManager missingMgr(missing);
+    CHECK(missingMgr.loadState());
+    CHECK(missingMgr.hasPendingRelease());
+    if (!missingMgr.hasPendingRelease())
+        return;
+    QEventLoop loop;
+    bool finished = false;
+    bool succeeded = true;
+    QObject::connect(&missingMgr, &UpdateManager::downloadFinished, &loop,
+        [&](bool ok, const QString &) {
+            finished = true;
+            succeeded = ok;
+            loop.quit();
+        });
+    QTimer::singleShot(3000, &loop, &QEventLoop::quit);
+    missingMgr.startDownload(missingMgr.pendingRelease());
+    if (!finished)
+        loop.exec();
+    CHECK(finished);
+    CHECK(!succeeded);
+    CHECK(!missingMgr.isDownloading());
+}
+
 static void testSchemeGating()
 {
     QString err;
@@ -676,6 +733,7 @@ int main(int argc, char **argv)
     testSchemeGating();
     std::printf("section scheme gating: %d checks, %d failures\n", g_checks, g_failures);
     testTufScenarios();
+    testForegroundStagingGuards();
     std::printf("section tuf scenarios: %d checks, %d failures\n", g_checks, g_failures);
     testStateAndGuards();
     std::printf("section state/guards/install: %d checks, %d failures\n", g_checks, g_failures);

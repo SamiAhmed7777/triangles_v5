@@ -78,6 +78,43 @@ fn version_tuple(components: usize, value: &str) -> Result<Vec<u64>, String> {
     Ok(out)
 }
 
+// Authenticated release metadata is necessary but not sufficient: the helper
+// also binds the target to the exact Classic CI package type and filename.
+fn expected_package_name(platform: &str, package: &str, version: &str) -> Option<String> {
+    version_tuple(4, version).ok()?;
+    match (platform, package) {
+        ("windows-x64", "nsis") => Some(format!(
+            "Cryptographic-Triangles-{version}-win-x64-setup.exe"
+        )),
+        ("linux-x64", "deb") => Some(format!(
+            "cryptographic-triangles_{version}_amd64.deb"
+        )),
+        ("macos-arm64", "dmg") => Some(format!(
+            "Cryptographic-Triangles-v{version}-macos-arm64.dmg"
+        )),
+        #[cfg(feature = "insecure-testing")]
+        ("windows-x64" | "linux-x64" | "macos-arm64", "package") => Some(format!(
+            "triangles_v5-{version}-{platform}-package.bin"
+        )),
+        _ => None,
+    }
+}
+
+fn require_scope(product: &str, channel: &str, platform: &str, package: &str) {
+    if product != "triangles_v5"
+        || channel != CHANNEL
+        || expected_package_name(platform, package, "0.0.0.0").is_none()
+    {
+        fail("unsupported Classic product, channel, platform or package");
+    }
+}
+
+fn require_package_name(platform: &str, package: &str, version: &str, target_name: &str) {
+    if expected_package_name(platform, package, version).as_deref() != Some(target_name) {
+        fail("target does not match the supported package and release filename");
+    }
+}
+
 fn components_for(product: &str) -> usize {
     if product == "triangles_v5" {
         4
@@ -197,9 +234,7 @@ fn cmd_check(f: &HashMap<String, String>) -> Value {
     let package = need(f, "package").to_string();
     let installed = need(f, "installed").to_string();
     let high_water = need(f, "high-water").to_string();
-    if channel != CHANNEL {
-        fail("unsupported channel");
-    }
+    require_scope(&product, &channel, &platform, &package);
     let components = components_for(&product);
     let installed_t = match version_tuple(components, &installed) {
         Ok(v) => v,
@@ -240,6 +275,7 @@ fn cmd_check(f: &HashMap<String, String>) -> Value {
             continue;
         }
         let name_s = name.raw().to_string();
+        require_package_name(&platform, &package, &custom.version, &name_s);
         if let Some(prev) = seen.get(&candidate) {
             if prev.0 != name_s || prev.1 != target.length || prev.2 != digest {
                 fail("ambiguous authenticated targets for one version");
@@ -276,6 +312,8 @@ fn cmd_download(f: &HashMap<String, String>) -> Value {
     let package = need(f, "package");
     let version = need(f, "version");
     let target_name = need(f, "target-name");
+    require_scope(product, channel, platform, package);
+    require_package_name(platform, package, version, target_name);
     let length: u64 = need(f, "length").parse().unwrap_or_else(|_| fail("invalid --length"));
     let sha256 = need(f, "sha256").to_ascii_lowercase();
     if length == 0 || length > MAX_TARGET_BYTES {
@@ -398,6 +436,8 @@ fn cmd_verify_target(f: &HashMap<String, String>) -> Value {
     let package = need(f, "package");
     let version = need(f, "version");
     let target_name = need(f, "target-name");
+    require_scope(product, channel, platform, package);
+    require_package_name(platform, package, version, target_name);
     let sha256 = need(f, "sha256").to_ascii_lowercase();
     let length = match need(f, "length").parse::<u64>() {
         Ok(v) => v,

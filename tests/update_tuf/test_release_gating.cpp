@@ -30,6 +30,23 @@ int main(int argc, char **argv)
         QStringLiteral("file:///tmp/synthetic-targets/"),
         UpdateManager::allowInsecureUpdateConfig(), &err));
 
+    const QString v = QStringLiteral("6.2.6.9");
+    check(checkPackageTargetName("windows-x64", "nsis", v,
+        "Cryptographic-Triangles-6.2.6.9-win-x64-setup.exe", false, &err));
+    check(checkPackageTargetName("linux-x64", "deb", v,
+        "cryptographic-triangles_6.2.6.9_amd64.deb", false, &err));
+    check(checkPackageTargetName("macos-arm64", "dmg", v,
+        "Cryptographic-Triangles-v6.2.6.9-macos-arm64.dmg", false, &err));
+    check(!checkPackageTargetName("windows-x64", "nsis", v,
+        "Cryptographic-Triangles-6.2.6.9-win-x64-setup.exe:payload", false, &err));
+    check(!checkPackageTargetName("windows-x64", "nsis", v,
+        "Cryptographic-Triangles-6.2.6.8-win-x64-setup.exe", false, &err));
+    check(!checkPackageTargetName("windows-x64", "package", v,
+        "triangles_v5-6.2.6.9-windows-x64-package.bin", false, &err));
+    check(!checkPackageTargetName("macos-x64", "dmg", v,
+        "Cryptographic-Triangles-v6.2.6.9-macos-arm64.dmg", false, &err));
+    check(productionPackageForPlatform("linux-arm64").isEmpty());
+
     // Merely defining QT_DEBUG must not alter the explicit opt-in policy.
 #if defined(QT_DEBUG)
     std::printf("QT_DEBUG is defined; policy must remain production-strict\n");

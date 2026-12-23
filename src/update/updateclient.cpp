@@ -116,7 +116,7 @@ UpdateManager::Config UpdateManager::defaultConfig(const QString &profileDir,
     c.appDir = appDir;
     c.installed = installedVersion;
     c.platform = currentPlatform();
-    c.package = QStringLiteral("package");
+    c.package = productionPackageForPlatform(c.platform);
     c.trustRoot = QDir(appDir).filePath(QStringLiteral("trust/triangles_v5-update-root.json"));
     c.metadataUrl = QStringLiteral("https://updates.cryptographic-triangles.org/triangles_v5/metadata/");
     c.targetsUrl = QStringLiteral("https://updates.cryptographic-triangles.org/triangles_v5/targets/");
@@ -214,6 +214,8 @@ QString UpdateManager::effectiveHighWater() const
 bool UpdateManager::loadState(QString *err)
 {
     m_corrupt = false;
+    m_haveRelease = false;
+    m_release = Release{};
     QFile f(m_statePath);
     if (!f.exists())
         return true;
@@ -279,7 +281,8 @@ bool UpdateManager::loadState(QString *err)
     if (o.contains(QStringLiteral("pending_release"))) {
         const QJsonValue pendingValue = o.value(QStringLiteral("pending_release"));
         Release rel;
-        if (pendingValue.isObject() && releaseFromJson(pendingValue.toObject(), &rel, nullptr)) {
+        if (pendingValue.isObject() && releaseFromJson(pendingValue.toObject(), &rel, nullptr)
+            && releaseMatchesConfig(rel, nullptr)) {
             m_release = rel;
             m_haveRelease = true;
         }
@@ -566,6 +569,10 @@ bool UpdateManager::runVerifier(const QStringList &args, QJsonObject *out, QStri
 bool UpdateManager::checkForUpdates(Release *out, bool *available, QString *err)
 {
     if (available) *available = false;
+    if (isDownloading()) {
+        if (err) *err = QStringLiteral("an update download is already in progress");
+        return false;
+    }
     // A failed refresh must not leave the previous offer usable.
     m_haveRelease = false;
     m_release = Release{};
@@ -576,6 +583,10 @@ bool UpdateManager::checkForUpdates(Release *out, bool *available, QString *err)
     if (m_cfg.trustRoot.isEmpty() || !QFileInfo::exists(m_cfg.trustRoot)) {
         if (err) *err = QStringLiteral(
             "managed updates unavailable: no trusted update root installed in this build");
+        return false;
+    }
+    if (m_cfg.platform.isEmpty() || m_cfg.package.isEmpty()) {
+        if (err) *err = QStringLiteral("managed updates unavailable: unsupported platform or package");
         return false;
     }
     if (m_cfg.metadataUrl.isEmpty() || m_cfg.targetsUrl.isEmpty()) {
@@ -635,11 +646,8 @@ bool UpdateManager::checkForUpdates(Release *out, bool *available, QString *err)
     rel.platform = custom.platform;
     rel.package = custom.package;
     rel.length = length;
-    if (rel.targetName.isEmpty() || rel.targetName.contains('/') || rel.targetName.contains('\\') ||
-        rel.targetName.contains(QStringLiteral(".."))) {
-        if (err) *err = QStringLiteral("unsafe target name");
+    if (!releaseMatchesConfig(rel, err))
         return false;
-    }
 
     if (!m_skipped.isEmpty() && m_skipped == rel.versionString) {
         // A skipped release must not survive as pending: a restart would
@@ -678,6 +686,21 @@ bool UpdateManager::checkForUpdates(Release *out, bool *available, QString *err)
     return true;
 }
 
+bool UpdateManager::releaseMatchesConfig(const Release &rel, QString *err) const
+{
+    const LocalPolicy local{QStringLiteral("triangles_v5"), QStringLiteral("stable"),
+                            m_cfg.platform, m_cfg.package, m_cfg.installed, effectiveHighWater()};
+    const TargetCustom custom{1, rel.product, rel.channel, rel.versionString,
+                              rel.platform, rel.package};
+    if (rel.version.canonical() != rel.versionString) {
+        if (err) *err = QStringLiteral("release version fields disagree");
+        return false;
+    }
+    return checkTargetMetadata(local, custom, rel.length, rel.sha256, err)
+        && checkPackageTargetName(rel.platform, rel.package, rel.versionString, rel.targetName,
+                                  allowInsecureUpdateConfig(), err);
+}
+
 bool UpdateManager::requireReadyForStaging(const Release &rel, QString *err) const
 {
     if (m_corrupt) {
@@ -688,6 +711,12 @@ bool UpdateManager::requireReadyForStaging(const Release &rel, QString *err) con
         if (err) *err = QStringLiteral("no authenticated release is staged for this target");
         return false;
     }
+    if (releaseToJson(rel) != releaseToJson(m_release)) {
+        if (err) *err = QStringLiteral("release metadata differs from the authenticated offer");
+        return false;
+    }
+    if (!releaseMatchesConfig(rel, err))
+        return false;
     Version hw;
     if (m_highWater.isEmpty() || !parseVersion(componentsForProduct(QStringLiteral("triangles_v5")), m_highWater, hw)) {
         if (err) *err = QStringLiteral("high-water mark is not durably recorded; refusing to stage");
@@ -821,6 +850,15 @@ void UpdateManager::startDownload(const Release &rel)
     m_pendingPath.clear();
     m_proc = new QProcess(this);
     m_proc->setProcessChannelMode(QProcess::SeparateChannels);
+    connect(m_proc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart || !m_proc)
+            return;
+        const QString message = m_proc->errorString();
+        m_proc->disconnect(this);
+        m_proc->deleteLater();
+        m_proc = nullptr;
+        emit downloadFinished(false, message);
+    });
     connect(m_proc, &QProcess::readyReadStandardError, this, [this]() {
         m_stderrBuf += m_proc->readAllStandardError();
         int idx;
@@ -937,6 +975,14 @@ bool UpdateManager::installUpdate(const QString &stagedPath, const QString &exeP
         return false;
     }
     const Release rel = m_release;
+    // The replacement routine is only a synthetic single-file rehearsal;
+    // NSIS, DEB and DMG packages must never replace the wallet executable.
+    if (!allowInsecureUpdateConfig() || rel.package != QStringLiteral("package")) {
+        if (err) *err = QStringLiteral("package installation requires the reviewed external installer");
+        return false;
+    }
+    if (!releaseMatchesConfig(rel, err))
+        return false;
     if (QFileInfo(stagedPath).fileName() != rel.targetName) {
         if (err) *err = QStringLiteral("staged payload name does not match the authenticated target");
         return false;
@@ -1164,6 +1210,8 @@ bool UpdateManager::reAuthenticatePendingRelease(QString *err)
         if (err) *err = QStringLiteral("no pending release to re-authenticate");
         return false;
     }
+    if (!releaseMatchesConfig(m_release, err))
+        return false;
     QStringList args = {QStringLiteral("verify-target")};
     args << baseArgs();
     args << QStringLiteral("--product") << m_release.product
