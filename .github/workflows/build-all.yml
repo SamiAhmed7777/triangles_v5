@@ -440,10 +440,25 @@ jobs:
       - name: Build
         run: cmake --build build -j$(nproc)
 
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build production TUF verifier
+        shell: powershell
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: cargo build --release --locked --no-default-features --manifest-path contrib/tri-update-verifier/Cargo.toml
+
       - name: Package
         run: |
           mkdir -p dist
           cp build/bin/triangles-qt.exe dist/
+          cp contrib/tri-update-verifier/target/release/tri-update-verifier.exe dist/
+          test -s dist/tri-update-verifier.exe
+          if [ -f trust/triangles_v5-update-root.json ]; then
+            mkdir -p dist/trust
+            cp trust/triangles_v5-update-root.json dist/trust/
+          else
+            echo "Classic production trust root absent: the built-in updater remains disabled."
+          fi
           windeployqt dist/triangles-qt.exe || true
 
           # Copy ALL runtime DLLs the binary needs
@@ -742,6 +757,10 @@ jobs:
       - name: Build
         run: cmake --build build -j$(nproc)
 
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build production TUF verifier
+        run: cargo build --release --locked --no-default-features --manifest-path contrib/tri-update-verifier/Cargo.toml
+
       - name: Capture actual startup-to-wallet transition
         run: |
           set -euo pipefail
@@ -806,6 +825,12 @@ jobs:
           mkdir -p ${PKG}/usr/share/pixmaps
 
           cp build/bin/triangles-qt ${PKG}/usr/lib/cryptographic-triangles/
+          install -m 0755 contrib/tri-update-verifier/target/release/tri-update-verifier "${PKG}/usr/lib/cryptographic-triangles/tri-update-verifier"
+          if [ -f trust/triangles_v5-update-root.json ]; then
+            install -D -m 0644 trust/triangles_v5-update-root.json "${PKG}/usr/lib/cryptographic-triangles/trust/triangles_v5-update-root.json"
+          else
+            echo "Classic production trust root absent: the built-in updater remains disabled."
+          fi
           cp tor-extract/tor/tor ${PKG}/usr/lib/cryptographic-triangles/tor/
           chmod +x ${PKG}/usr/lib/cryptographic-triangles/tor/tor
           [ -d tor-extract/data ] && cp -r tor-extract/data ${PKG}/usr/lib/cryptographic-triangles/tor/data
@@ -1053,6 +1078,10 @@ jobs:
       - name: Build
         run: cmake --build build -j$(sysctl -n hw.ncpu)
 
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build production TUF verifier
+        run: cargo build --release --locked --no-default-features --manifest-path contrib/tri-update-verifier/Cargo.toml
+
       - name: Create .app bundle
         run: |
           export PATH="/opt/homebrew/opt/qt@5/bin:$PATH"
@@ -1114,6 +1143,19 @@ jobs:
           cp tor-extract/tor/tor "$APP/Contents/MacOS/tor/"
           chmod +x "$APP/Contents/MacOS/tor/tor"
           [ -d tor-extract/data ] && cp -r tor-extract/data "$APP/Contents/MacOS/tor/data"
+
+      - name: Bundle production TUF verifier
+        run: |
+          set -euo pipefail
+          APP=$(find build/bin -name "*.app" -maxdepth 1 | head -1)
+          test -n "$APP"
+          install -m 0755 contrib/tri-update-verifier/target/release/tri-update-verifier "$APP/Contents/MacOS/tri-update-verifier"
+          if [ -f trust/triangles_v5-update-root.json ]; then
+            mkdir -p "$APP/Contents/MacOS/trust"
+            install -m 0644 trust/triangles_v5-update-root.json "$APP/Contents/MacOS/trust/triangles_v5-update-root.json"
+          else
+            echo "Classic production trust root absent: the built-in updater remains disabled."
+          fi
 
       - name: Create DMG
         run: |
@@ -1206,7 +1248,7 @@ jobs:
       - name: Build TUF verifier helper (maintained tough client)
         # Test-only insecure-testing feature: the suite serves file://
         # fixtures, which production verifier builds refuse by design.
-        run: cargo build --features insecure-testing --manifest-path contrib/tri-update-verifier/Cargo.toml
+        run: cargo build --locked --features insecure-testing --manifest-path contrib/tri-update-verifier/Cargo.toml
       - name: Build updater tests
         run: |
           cmake -S tests/update_tuf -B build-upd -G Ninja \
@@ -1226,7 +1268,7 @@ jobs:
       - name: Build TUF verifier helper (maintained tough client)
         # Test-only insecure-testing feature: the suite serves file://
         # fixtures, which production verifier builds refuse by design.
-        run: cargo build --features insecure-testing --manifest-path contrib/tri-update-verifier/Cargo.toml
+        run: cargo build --locked --features insecure-testing --manifest-path contrib/tri-update-verifier/Cargo.toml
       - uses: msys2/setup-msys2@66cd2cce69caa17b53920067426061ca1de3a884 # v2
         with:
           msystem: UCRT64
@@ -1255,7 +1297,7 @@ jobs:
       - name: Build TUF verifier helper (maintained tough client)
         # Test-only insecure-testing feature: the suite serves file://
         # fixtures, which production verifier builds refuse by design.
-        run: cargo build --features insecure-testing --manifest-path contrib/tri-update-verifier/Cargo.toml
+        run: cargo build --locked --features insecure-testing --manifest-path contrib/tri-update-verifier/Cargo.toml
       - name: Build updater tests
         run: |
           cmake -S tests/update_tuf -B build-upd -G Ninja \
@@ -1266,3 +1308,4 @@ jobs:
         env:
           TRI_UPDATE_VERIFIER: ${{ github.workspace }}/contrib/tri-update-verifier/target/debug/tri-update-verifier
         run: ctest --test-dir build-upd --output-on-failure
+
