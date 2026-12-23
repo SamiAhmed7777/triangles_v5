@@ -95,8 +95,11 @@ jobs:
           Assert-Present (Join-Path $stage 'uninstall.exe')
           Assert-Absent (Join-Path $stage 'wallet.dat')
           if ((Get-FileHash (Join-Path $stage 'triangles-qt.exe')).Hash -ne (Get-FileHash dist\triangles-qt.exe).Hash) { throw 'Stage payload mismatch' }
-          Set-Content -NoNewline (Join-Path $stage 'stage-marker.txt') 'do not overwrite'
-          Assert-Present (Join-Path $stage 'stage-marker.txt')
+          $stageMarker = Join-Path $stage 'stage-marker.txt'
+          [IO.File]::WriteAllText($stageMarker, 'do not overwrite')
+          if (![IO.File]::Exists($stageMarker) -or [IO.File]::ReadAllText($stageMarker) -cne 'do not overwrite') { throw 'Fixture marker creation failed BEFORE collision attempt' }
+          if (!(Test-Path -LiteralPath $stageMarker)) { throw 'PowerShell provider cannot see the marker BEFORE collision attempt' }
+          Write-Host "PASS: stage sentinel exists BEFORE collision attempt ($stageMarker)"
           $stageBefore = Get-ChildItem -LiteralPath $stage -Recurse -File | Sort-Object FullName | ForEach-Object { "$($_.FullName)|$((Get-FileHash -LiteralPath $_.FullName).Hash)" }
           $reused = Start-Process -FilePath $setup -ArgumentList @('/S',"/TRI_STAGE_ONLY=$nonce") -Wait -PassThru
           if ($reused.ExitCode -ne 10) { throw "Existing stage did not refuse with stage error: $($reused.ExitCode)" }
@@ -104,7 +107,7 @@ jobs:
           Get-ChildItem -LiteralPath $stage -Recurse | Select-Object FullName,Length | Format-Table | Out-String | Write-Host
           $stageAfter = Get-ChildItem -LiteralPath $stage -Recurse -File | Sort-Object FullName | ForEach-Object { "$($_.FullName)|$((Get-FileHash -LiteralPath $_.FullName).Hash)" }
           if (Compare-Object $stageBefore $stageAfter) { throw 'Existing stage file inventory changed' }
-          if ((Get-Content (Join-Path $stage 'stage-marker.txt')) -ne 'do not overwrite') { throw 'Existing stage was altered' }
+          if (![IO.File]::Exists($stageMarker) -or [IO.File]::ReadAllText($stageMarker) -cne 'do not overwrite') { throw 'Existing stage marker missing or altered AFTER collision attempt' }
           $invalid = Start-Process -FilePath $setup -ArgumentList @('/S','/TRI_STAGE_ONLY=bad') -Wait -PassThru
           if ($invalid.ExitCode -ne 10) { throw "Malformed stage did not refuse with stage error: $($invalid.ExitCode)" }
           if ((Get-Content $target) -ne 'disposable-installed-executable-marker') { throw 'Staging overwrote live application' }
