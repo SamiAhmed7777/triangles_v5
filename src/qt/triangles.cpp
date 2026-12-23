@@ -202,7 +202,9 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    QSplashScreen splash(QPixmap(":/images/splash"), 0);
+    // Startup-only edition artwork. Keep the wallet header/icon unchanged.
+    // Bound the high-resolution source to a normal desktop splash width.
+    QSplashScreen splash(QPixmap(":/images/splash").scaledToWidth(720, Qt::SmoothTransformation), 0);
     if (GetBoolArg("-splash", true) && !GetBoolArg("-min"))
     {
         splash.show();
@@ -270,6 +272,8 @@ int main(int argc, char *argv[])
     } catch (...) {
         handleRunawayException(NULL);
     }
-    return 0;
+    // A failed database flush is not a successful process exit. An updater
+    // must never interpret a shutdown failure as permission to install.
+    return ShutdownExitCode();
 }
 #endif // TRIANGLES_QT_TEST
