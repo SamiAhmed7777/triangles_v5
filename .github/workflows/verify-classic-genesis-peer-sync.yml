@@ -1,0 +1,49 @@
+name: Classic genesis peer sync proof
+on:
+  push:
+    branches: [verify/classic-genesis-peer-sync]
+    paths: ['.github/workflows/verify-classic-genesis-peer-sync.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  connected-genesis:
+    # Standard public hosted runner; no larger/paid runner, no server access.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Retrieve previously built source-pinned Classic package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: linux-daemon-deb
+          path: packaged
+          repository: SamiAhmed7777/triangles_v5
+          run-id: '51304867263'
+          github-token: ${{ github.token }}
+      - name: Verify and extract exact package without installing
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg=packaged/cryptographic-triangles-daemon_6.2.6_amd64.deb
+          echo "44a13eee1f9fd1e5d4c514ccff3f68fcc5fc6b890d6de39d37004df950a50b86  $pkg" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/classic-genesis-package"
+          dpkg-deb -x "$pkg" "$RUNNER_TEMP/classic-genesis-package"
+          root="$RUNNER_TEMP/classic-genesis-package/usr/lib/cryptographic-triangles"
+          echo "aebde98e46dffb8db7c8219846a4464e5ac0f17c3f27fed1c675b63f73c348ad  $root/trianglesd" | sha256sum -c -
+          echo "CLASSIC_BIN=$root/trianglesd" >> "$GITHUB_ENV"
+      - name: Sync real mainnet from genesis without snapshot; compare independent explorer
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -u .github/verification/classic-genesis-sync.py
+      - name: Retain only bounded public chain and network evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: classic-genesis-sync-evidence
+          path: evidence/
+          retention-days: 3
+          if-no-files-found: warn
