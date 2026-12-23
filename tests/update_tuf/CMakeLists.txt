@@ -74,3 +74,16 @@ enable_testing()
 add_test(NAME tri_update_tests COMMAND tri_update_tests)
 add_test(NAME tri_update_release_gating_tests COMMAND tri_update_release_gating_tests)
 add_test(NAME tri_update_restart_install_tests COMMAND tri_update_restart_install_tests)
+
+# Native disposable Windows application-directory transaction and recovery.
+if(WIN32)
+    add_executable(tri_update_windows_managed_transaction_tests
+        test_windows_managed_transaction.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update/windows_managed_transaction.cpp)
+    target_include_directories(tri_update_windows_managed_transaction_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update)
+    target_link_libraries(tri_update_windows_managed_transaction_tests PRIVATE Qt5::Core)
+    add_test(NAME tri_update_windows_managed_transaction_tests
+        COMMAND tri_update_windows_managed_transaction_tests)
+    set_tests_properties(tri_update_windows_managed_transaction_tests PROPERTIES TIMEOUT 60)
+endif()
