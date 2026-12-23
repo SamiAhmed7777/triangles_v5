@@ -60,7 +60,7 @@ def run(binary):
 
         log = (root / "daemon.log").open("w+")
         proc = None
-        def start():
+        def start(expected_force=False):
             nonlocal proc
             proc = subprocess.Popen(config, stdout=log, stderr=subprocess.STDOUT)
             for _ in range(120):
@@ -74,6 +74,11 @@ def run(binary):
                 assert status["isolated"] is True and status["testnet"] is True
                 assert rpc("getinfo")["testnet"] is True
                 assert rpc("getconnectioncount") == 0
+                chain = rpc("getblockchaininfo")
+                assert chain["chain"] == "test"
+                assert chain["blocks"] == status["blocks"]
+                assert chain["initialblockdownload"] is False
+                assert chain["forcestaking"] is expected_force
                 return status
             raise RuntimeError("Daemon not ready")
         def stop():
@@ -147,6 +152,17 @@ def run(binary):
             assert rpc("gettransaction", txid)["confirmations"] >= 1
             assert rpc("getconnectioncount") == 0
             print("PASS: funded native payment, confirmation, persisted restart, competing branch reorg, reconfirmation, zero peers")
+            height = rpc("getblockcount")
+            stop()
+            # Report the configured override, not staking activity. Staking
+            # remains disabled and the fixture has no network or real funds.
+            config.append("-forcestaking=1")
+            assert start(expected_force=True)["blocks"] == height
+            assert rpc("getconnectioncount") == 0
+            config.pop()
+            stop()
+            assert start()["blocks"] == height
+            print("PASS: native getblockchaininfo booleans, explicit override and default after restart")
         except BaseException:
             log.flush()
             print((root / "daemon.log").read_text(errors="replace")[-18000:], file=sys.stderr)

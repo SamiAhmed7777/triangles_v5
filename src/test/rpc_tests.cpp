@@ -1,6 +1,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include "base58.h"
+#include "main.h"
 #include "util.h"
 #include "trianglesrpc.h"
 
@@ -104,6 +105,50 @@ BOOST_AUTO_TEST_CASE(rpc_getblock_verbosity_accepts_integer_and_bool)
         high.push_back(3);
         BOOST_CHECK_THROW(getblock(high, false), std::runtime_error);
     }
+}
+
+BOOST_AUTO_TEST_CASE(rpc_getblockchaininfo_sync_indicators)
+{
+    // Other unit tests intentionally leave the global tip unset. Supply a
+    // deterministic synthetic mainnet index for this read-only RPC.
+    CBlockIndex tip;
+    const uint256 tipHash(0);
+    tip.phashBlock = &tipHash;
+    tip.nBits = 0x1d00ffff;
+    struct RestoreChainView {
+        CBlockIndex* best;
+        int height;
+        bool testnet;
+        ~RestoreChainView() {
+            pindexBest = best;
+            nBestHeight = height;
+            fTestNet = testnet;
+        }
+    } restore{pindexBest, nBestHeight, fTestNet};
+    pindexBest = &tip;
+    nBestHeight = 0;
+    fTestNet = false;
+    BOOST_REQUIRE(IsInitialBlockDownload());
+    const Object info = tableRPC["getblockchaininfo"]->actor(Array(), false).get_obj();
+    int ibdFields = 0;
+    int forceFields = 0;
+    for (const Pair& entry : info)
+    {
+        if (entry.name_ == "initialblockdownload")
+        {
+            ++ibdFields;
+            BOOST_REQUIRE_EQUAL(entry.value_.type(), bool_type);
+            BOOST_CHECK_EQUAL(entry.value_.get_bool(), IsInitialBlockDownload());
+        }
+        if (entry.name_ == "forcestaking")
+        {
+            ++forceFields;
+            BOOST_REQUIRE_EQUAL(entry.value_.type(), bool_type);
+            BOOST_CHECK_EQUAL(entry.value_.get_bool(), GetBoolArg("-forcestaking", false));
+        }
+    }
+    BOOST_CHECK_EQUAL(ibdFields, 1);
+    BOOST_CHECK_EQUAL(forceFields, 1);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
