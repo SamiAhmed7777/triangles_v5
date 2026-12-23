@@ -86,7 +86,10 @@ def run(binary):
                     proc.kill()
                     proc.wait()
                     raise
-            proc = None
+            if proc is not None:
+                code = proc.returncode
+                proc = None
+                assert code == 0, f"Daemon did not report successful shutdown: exit {code}"
         try:
             assert start()["blocks"] == 0
             rejected(-32601, "getoutpointsnapshot")

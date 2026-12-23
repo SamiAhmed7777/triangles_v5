@@ -42,7 +42,7 @@ private:
     std::string strPath;
 
     bool m_flushFailed = false;
-    bool EnvShutdown();
+    bool EnvShutdown(bool fromDestructor = false);
 
 public:
     mutable CCriticalSection cs_db;

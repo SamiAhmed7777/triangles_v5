@@ -459,7 +459,7 @@ void Shutdown(void* parg)
         printf("Triangles exited\n\n");
         fExit = true;
 #ifndef QT_GUI
-        // ensure non-UI client gets exited here, but let Triangles-Qt reach 'return 0;' in triangles.cpp
+        // Exit the non-UI client here; Triangles-Qt returns ShutdownExitCode().
         exit(g_shutdownStatus.ExitCode());
 #endif
     }

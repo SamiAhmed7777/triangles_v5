@@ -29,11 +29,25 @@ unsigned int nWalletDBUpdated;
 
 CDBEnv bitdb;
 
-bool CDBEnv::EnvShutdown()
+bool CDBEnv::EnvShutdown(bool fromDestructor)
 {
     LOCK(cs_db);
     if (!fDbEnvInit)
         return !m_flushFailed;
+
+    // DbEnv::close can implicitly close open handles. That is not proof
+    // that their owners completed their work or resolved transactions.
+    for (const auto& entry : mapFileUseCount) {
+        if (entry.second != 0) {
+            printf("EnvShutdown incomplete: live database references remain\n");
+            m_flushFailed = true;
+            if (!fromDestructor)
+                return false;
+            // Preserve the old best-effort close in the destructor, but
+            // never remove recovery state for an incomplete shutdown.
+            break;
+        }
+    }
 
     fDbEnvInit = false;
     int ret = dbenv.close(0);
@@ -60,7 +74,7 @@ CDBEnv::CDBEnv() : dbenv(DB_CXX_NO_EXCEPTIONS)
 
 CDBEnv::~CDBEnv()
 {
-    EnvShutdown();
+    EnvShutdown(true);
 }
 
 bool CDBEnv::Close()
@@ -508,7 +522,10 @@ bool CDBEnv::Flush(bool fShutdown)
         {
             if (mapFileUseCount.empty())
             {
-                // Do not remove recovery logs if any earlier database flush failed.
+                // DB_ARCH_REMOVE removes logs no longer needed for normal
+                // recovery (not catastrophic backup). Preserve the prior
+                // normal-shutdown behavior, but skip it after any recorded
+                // flush failure, before attempting the final close.
                 if (!fMockDb && !m_flushFailed) {
                     char** listp = nullptr;
                     int ret = dbenv.log_archive(&listp, DB_ARCH_REMOVE);

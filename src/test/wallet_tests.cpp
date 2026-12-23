@@ -413,6 +413,22 @@ BOOST_AUTO_TEST_CASE(mock_environment_clean_shutdown_reports_success)
     BOOST_CHECK(env.Flush(true));
 }
 
+BOOST_AUTO_TEST_CASE(mock_environment_direct_close_refuses_live_reference)
+{
+    CDBEnv env;
+    env.MakeMock();
+    env.mapFileUseCount["synthetic-wallet"] = 1;
+    BOOST_CHECK(!env.Close());
+    // Refusing a live handle does not close the environment under its owner.
+    DbTxn* txn = env.TxnBegin();
+    BOOST_REQUIRE(txn != nullptr);
+    BOOST_CHECK_EQUAL(txn->abort(), 0);
+    BOOST_CHECK(!env.Flush(false));
+    env.mapFileUseCount.clear();
+    BOOST_CHECK(!env.Close());
+    BOOST_CHECK(!env.Flush(true));
+}
+
 BOOST_AUTO_TEST_CASE(mock_environment_live_reference_blocks_clean_shutdown)
 {
     CDBEnv env;
