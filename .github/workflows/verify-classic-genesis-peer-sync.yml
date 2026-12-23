@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           persist-credentials: false
-      - name: Retrieve and verify exact PR 72 package without installing
+      - name: Retrieve and verify exact PR 73 package without installing
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -25,15 +25,15 @@ jobs:
           curl --fail --silent --show-error --location --max-time 180 \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/SamiAhmed7777/triangles_v5/actions/artifacts/17661158327/zip" \
+            "https://api.github.com/repos/SamiAhmed7777/triangles_v5/actions/artifacts/17671727097/zip" \
             -o packaged/daemon.zip
-          echo "b464f6ed1ba980551982cfb26a70d5dc4fbdbf804eab9eb54571eb0dbbd7c9a5  packaged/daemon.zip" | sha256sum -c -
+          echo "f1f328036bafbbbd914cb76db10bbce2a65c991257566ce3a576e41f4e0951fd  packaged/daemon.zip" | sha256sum -c -
           unzip -q packaged/daemon.zip -d packaged
           pkg=packaged/cryptographic-triangles-daemon_6.2.6_amd64.deb
           mkdir -p "$RUNNER_TEMP/classic-genesis-package"
           dpkg-deb -x "$pkg" "$RUNNER_TEMP/classic-genesis-package"
           root="$RUNNER_TEMP/classic-genesis-package/usr/lib/cryptographic-triangles"
-          echo "843a1cdf22229f7ebd44752187b023370e7f03341fc6c26d1ed472e6b1e31845  $root/trianglesd" | sha256sum -c -
+          echo "d3ddb1cf4275e4e476373d63d2e7276cb01f03c1e56551379b9df6d4fb9a5a83  $root/trianglesd" | sha256sum -c -
           echo "CLASSIC_BIN=$root/trianglesd" >> "$GITHUB_ENV"
       - name: Sync real mainnet from genesis without snapshot; compare independent explorer
         shell: bash
