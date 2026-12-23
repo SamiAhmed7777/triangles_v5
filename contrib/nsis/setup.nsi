@@ -43,6 +43,7 @@ RequestExecutionLevel user
 !insertmacro MUI_LANGUAGE "English"
 
 Var StageOnly
+Var StageDirectory
 
 ; A future authenticated update coordinator can ask this signed setup
 ; package to extract into a fresh nonce-derived temporary directory only.
@@ -82,17 +83,23 @@ stage_hex_ok:
   IntOp $3 $3 + 1
   Goto stage_next
 stage_create:
-  StrCpy $INSTDIR "$TEMP\TRI-Classic-Stage-$1"
+  StrCpy $StageDirectory "$TEMP\TRI-Classic-Stage-$1"
+  ; Never set the installer destination to a pre-existing stage. Refuse
+  ; known collisions before loading the System plug-in; the atomic create
+  ; below still covers races and a pre-existing non-directory object.
+  IfFileExists "$StageDirectory\*" stage_invalid
+  IfFileExists "$StageDirectory" stage_invalid
   ; CreateDirectoryW atomically refuses an existing destination. Do not
   ; delete/reuse a previous stage even if a nonce was repeated.
-  System::Call 'kernel32::CreateDirectoryW(w "$INSTDIR", p 0) i.r0'
+  System::Call 'kernel32::CreateDirectoryW(w "$StageDirectory", p 0) i.r0'
   StrCmp $0 0 stage_invalid
+  StrCpy $INSTDIR $StageDirectory
   StrCpy $StageOnly "1"
   ClearErrors
   Return
 stage_invalid:
   SetErrorLevel 10
-  Abort
+  Quit
 regular_install:
   ClearErrors
 FunctionEnd
