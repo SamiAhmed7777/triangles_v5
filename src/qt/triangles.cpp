@@ -202,7 +202,9 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    QSplashScreen splash(QPixmap(":/images/splash"), 0);
+    // Startup-only edition artwork. Keep the wallet header/icon unchanged.
+    // Bound the high-resolution source to a normal desktop splash width.
+    QSplashScreen splash(QPixmap(":/images/splash").scaledToWidth(720, Qt::SmoothTransformation), 0);
     if (GetBoolArg("-splash", true) && !GetBoolArg("-min"))
     {
         splash.show();
