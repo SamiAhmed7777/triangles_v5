@@ -406,6 +406,9 @@ void Shutdown(void* parg)
             MilliSleep(50);
         }
 
+        // The post-IBD rescan is a detached native worker and may still
+        // be accessing pwalletMain or secure messages during a fast exit.
+        StopPostIbdWork();
         SecureMsgShutdown();
 
         // Stop network threads FIRST so nothing references Tor objects
