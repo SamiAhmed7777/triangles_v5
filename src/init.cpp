@@ -280,7 +280,8 @@ bool ShutdownRequested()
     return fRequestShutdown;
 }
 
-// P2P UTXO snapshot fetcher. Started from AppInit2 step 11.6 when the chain
+#ifndef QT_GUI
+// Explicit daemon-only P2P UTXO snapshot recovery. Started from AppInit2 when the chain
 // is empty and snapshot mode is enabled. Saves utxo-snapshot.bin on success
 // and requests shutdown so a fresh boot can load it via Step 6c.
 static void ThreadSnapshotFetch(void* parg)
@@ -304,6 +305,7 @@ static void ThreadSnapshotFetch(void* parg)
         printf("SnapshotNet: falling back to genesis sync. Use -bootstrap for legacy HTTP fallback.\n");
     }
 }
+#endif // !QT_GUI
 
 void ThreadDeferredStartup(void* parg)
 {
@@ -728,6 +730,11 @@ std::string HelpMessage()
         "  -rpcport=<port>        " + _("Listen for JSON-RPC connections on <port> (default: 19112 or testnet: 19111)") + "\n" +
         "  -rpcbind=<addr>        " + _("Bind JSON-RPC to this address (default: loopback only; use * explicitly for all interfaces)") + "\n" +
         "  -rpcallowip=<ip>       " + _("Allow JSON-RPC clients matching this address pattern; does not change the bind address") + "\n" +
+#ifndef QT_GUI
+        "  -snapshot=1           " + _("Explicitly use legacy UTXO snapshot recovery (default: 0)") + "\n" +
+        "  -bootstrap=1          " + _("Explicitly request legacy remote snapshot download (default: 0)") + "\n" +
+        "  -acceptanylocalsnapshot=1 " + _("Explicit operator override for a local legacy snapshot") + "\n" +
+#endif
         "  -rpcoutpointsnapshot " + _("Enable the private read-only outpoint snapshot RPC (default: 0)") + "\n" +
         "  -rpcallowmethod=<name> " + _("Allow only this JSON-RPC method (repeat for each method; default: all)") + "\n" +
         "  -rpcservertimeout=<n>  " + _("RPC socket read/write timeout in seconds (default: 30, range: 1-600)") + "\n" +
@@ -1282,15 +1289,10 @@ bool AppInit2()
         AddOneShot(strDest);
     StartupPerfLog("network_init", GetTimeMillis() - nStart, strprintf("listen=%d seednodes=%" PRIszu, !fNoListen, mapMultiArgs["-seednode"].size()));
 
-    // ********************************************************* Step 6b: bootstrap download (daemon)
-    // Remote HTTP bootstrap is opt-in via -bootstrap. Fresh nodes otherwise
-    // use the compiled-hash P2P snapshot path or sync from genesis.
-    //
-    // v5.9.5: P2P UTXO snapshot fetch is the default for fresh installs (Step 11.6).
-    // The legacy clearnet HTTP bootstrap only runs when the user explicitly requests
-    // it via -bootstrap, or when -snapshot=0 disables the P2P fetcher.
-// Bootstrap auto-download works for both GUI and daemon.
-    // GUI users get the same automatic bootstrap on fresh installs.
+#ifndef QT_GUI
+    // ********************************************************* Step 6b: explicit daemon snapshot recovery
+    // Normal startup syncs from peers. Keep the legacy HTTP path available
+    // only to daemon operators who explicitly request it.
     {
         bool noBootstrap = GetBoolArg("-nobootstrap", false);
         bool wantsBootstrap = GetBoolArg("-bootstrap", false) && !noBootstrap;
@@ -1298,7 +1300,7 @@ bool AppInit2()
         bool needsBootstrap = Bootstrap::NeedsBootstrap(dataPath);
 
         if (needsBootstrap && !wantsBootstrap) {
-            printf("Bootstrap: no blockchain data found; remote bootstrap is disabled unless -bootstrap is set.\n");
+            printf("Bootstrap: no blockchain data found; syncing from peers by default.\n");
         }
 
     if (wantsBootstrap)
@@ -1358,15 +1360,18 @@ bool AppInit2()
     }
     } // end bootstrap scope
 
-    // ********************************************************* Step 6c: manual UTXO snapshot loading
-    // If utxo-snapshot.bin exists in data dir and the chain DB hasn't been
-    // initialized for the configured backend, load it.
+    // ********************************************************* Step 6c: explicit daemon UTXO snapshot loading
+    // A staged file by itself is not consent to import it. Only explicit
+    // daemon recovery options enable this legacy path.
     {
         fs::path dataPath = GetDataDir();
         fs::path snapshotFile = dataPath / "utxo-snapshot.bin";
         fs::path chainDbDir = GetChainDataDir();
 
-        if (fs::exists(snapshotFile) && !fs::exists(chainDbDir)) {
+        const bool explicitSnapshot = GetBoolArg("-snapshot", false) ||
+            (GetBoolArg("-bootstrap", false) && !GetBoolArg("-nobootstrap", false)) ||
+            GetBoolArg("-acceptanylocalsnapshot", false);
+        if (explicitSnapshot && fs::exists(snapshotFile) && !fs::exists(chainDbDir)) {
             printf("Found utxo-snapshot.bin — loading UTXO snapshot...\n");
             uiInterface.InitMessage(_("Loading UTXO snapshot..."));
 
@@ -1430,6 +1435,8 @@ bool AppInit2()
             }
         }
     }
+
+#endif // !QT_GUI: wallet startup has no chain snapshot download/import path
 
     // ********************************************************* Step 6d: LevelDB -> RocksDB chain DB migration
     // Runs when explicitly requested (-migratechaindb[force]) OR automatically
@@ -1712,7 +1719,7 @@ bool AppInit2()
     // diagnostic-only and never removes chain data.
     LogAutoRebuildDisabled(GetArg("-autorerebuild", 0));
 
-    // Block index loaded. Normal bootstrap uses the UTXO snapshot; explicit
+    // Block index loaded. Normal startup syncs from peers; explicit
     // -reindex is the operator-only recovery path from local blk0001.dat.
 
     // as LoadBlockIndex can take several minutes, it's possible the user
@@ -2242,14 +2249,15 @@ bool AppInit2()
     if (fServer && !NewThread(ThreadRPCServer, nullptr))
         return InitError(_("Error: could not start the RPC server"));
 
-    // ********************************************************* Step 11.6: P2P UTXO snapshot fetch
-    // If the chain is empty and snapshot mode is enabled (default), spawn a
+#ifndef QT_GUI
+    // ********************************************************* Step 11.6: explicit daemon P2P UTXO snapshot fetch
+    // If the chain is empty and snapshot recovery is explicitly enabled, spawn a
     // background thread that waits for snapshot-capable peers, downloads the
     // canonical snapshot via P2P, and saves it to utxo-snapshot.bin. On
     // success, requests a clean shutdown so the user can restart and have
     // Step 6c load the snapshot in a fresh boot.
     {
-        bool snapshotMode = GetBoolArg("-snapshot", true);
+        bool snapshotMode = GetBoolArg("-snapshot", false);
         bool needsSnapshot = (nBestHeight <= 0);
         bool haveSnapshotFile = fs::exists(GetDataDir() / "utxo-snapshot.bin");
 
@@ -2259,6 +2267,7 @@ bool AppInit2()
             NewThread(ThreadSnapshotFetch, nullptr);
         }
     }
+#endif // !QT_GUI
 
     {
         LOCK(cs_DeferredStartup);
