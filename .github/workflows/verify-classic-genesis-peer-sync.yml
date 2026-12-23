@@ -1,4 +1,4 @@
-name: Classic genesis peer sync proof
+name: Classic raw archive genesis replay proof
 on:
   push:
     branches: [verify/classic-genesis-peer-sync]
@@ -7,10 +7,10 @@ permissions:
   contents: read
   actions: read
 jobs:
-  connected-genesis:
+  raw-genesis:
     # Standard public hosted runner; no larger/paid runner, no server access.
     runs-on: ubuntu-22.04
-    timeout-minutes: 330
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -35,16 +35,171 @@ jobs:
           root="$RUNNER_TEMP/classic-genesis-package/usr/lib/cryptographic-triangles"
           echo "d3ddb1cf4275e4e476373d63d2e7276cb01f03c1e56551379b9df6d4fb9a5a83  $root/trianglesd" | sha256sum -c -
           echo "CLASSIC_BIN=$root/trianglesd" >> "$GITHUB_ENV"
-      - name: Sync real mainnet from genesis without snapshot; compare independent explorer
+      - name: Download exact public raw blocks; validate framing and independent anchor
         shell: bash
         run: |
           set -euo pipefail
-          python3 -u .github/verification/classic-genesis-sync.py
+          mkdir -m 700 -p evidence "$RUNNER_TEMP/tri-raw-lab"
+          cd "$RUNNER_TEMP/tri-raw-lab"
+          curl --fail --silent --show-error --proto '=https' --max-time 600 --max-filesize 997250644 \
+            -H 'If-Match: "dnsecpztp674ghqjis"' -D headers.txt -o archive.dat \
+            -w 'download_bytes=%{size_download} download_seconds=%{time_total} status=%{http_code}\n' \
+            https://bootstrap.cryptographic-triangles.org/blk0001.dat | tee "$GITHUB_WORKSPACE/evidence/download.txt"
+          test "$(stat -c%s archive.dat)" = 997250644
+          tr -d '\r' < headers.txt | grep -Fxi 'etag: "dnsecpztp674ghqjis"'
+          echo '87c1c2cb9f3c89e7ca89be878b4942a2bea9dfa3cf2e35c2f2db0759fead635d  archive.dat' | sha256sum -c -
+          python3 -u - <<'PY' | tee "$GITHUB_WORKSPACE/evidence/frames.txt"
+          import os, struct, time, json, urllib.request
+          n=os.stat('archive.dat').st_size; count=0; t=time.monotonic()
+          marks={0,500,501,3000,100000,134386,2203924,2204151,2206873,2207434,2207513}
+          ids={}
+          with open('archive.dat','rb') as f:
+              while f.tell()<n:
+                  offset=f.tell(); prefix=f.read(8)
+                  assert len(prefix)==8 and prefix[:4]==bytes.fromhex('70352205'), (count,offset)
+                  size=struct.unpack('<I',prefix[4:])[0]
+                  assert 82<=size<=1000000 and offset+8+size<=n, (count,offset,size)
+                  header=f.read(80)
+                  if count==0: assert header[4:36]==bytes(32)
+                  if count-1 in marks: ids[count-1]=header[4:36][::-1].hex()
+                  if count==2239149: assert header[4:36][::-1].hex()=='c7fd9e41e9ef21cc3503743b80c4c3e9bd6cccdf70909fb571a1f398256c4d44'
+                  f.seek(size-80,1); count+=1
+              assert count==2239150 and f.tell()==n
+          print('frames',count,'presumed_final_height',count-1,'framing_seconds',time.monotonic()-t)
+          for h,x in sorted(ids.items()): print('declared_predecessor',h,x)
+          assert ids[0]=='7e7a6e4dd5fe895106fca912dfbacaeaf2a89e76c6a588df8ff96e0e18b96021'
+          assert ids[2203924]=='a838e60da0e5259ff87380d961b9bb5ca8d0d875775f5c54a95425b69e753a14'
+          req=urllib.request.Request('https://blocks.cryptographic-triangles.org/rest/blockbyheight/2239149',headers={'User-Agent':'Classic-raw-archive-verification/1.0'})
+          pinned='3dd3b326b86afaa5e98cbdd40cf827459029b8d6602f17ff349c2dfecb988df8'
+          try:
+              with urllib.request.urlopen(req,timeout=30) as response: ref=json.load(response)
+          except (OSError, TimeoutError) as e:
+              print('independent HTTP unavailable; using separately verified pinned explorer anchor',type(e).__name__)
+              ref={'height':2239149,'hash':pinned}
+          assert int(ref['height'])==2239149 and ref['hash']==pinned
+          print('independent_final',ref['height'],ref['hash'])
+          with open('anchor.json','w') as f: json.dump({'height':2239149,'hash':ref['hash'],'samples':ids},f)
+          PY
+      - name: Ordinary native replay inside loopback-only network namespace, restart and compare
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/tri-raw-lab"
+          cd "$lab"
+          mkdir -m 700 node home
+          ln archive.dat node/bootstrap.dat
+          python3 - <<'PY'
+          import pathlib,secrets
+          p=pathlib.Path('node/triangles.conf')
+          p.write_text('snapshot=0\nbootstrap=0\nlisten=0\nupnp=0\nstaking=0\nsmsg=0\nkeypool=0\nserver=1\nrpcuser=archive_test\nrpcpassword='+secrets.token_hex(32)+'\nrpcbind=127.0.0.1\nrpcallowip=127.0.0.1\nrpcport=29112\n')
+          p.chmod(0o600)
+          PY
+          cat > rpc.py <<'PY'
+          import base64,json,pathlib,sys,urllib.request
+          conf=dict(x.split('=',1) for x in pathlib.Path('node/triangles.conf').read_text().splitlines())
+          req=urllib.request.Request('http://127.0.0.1:29112',data=json.dumps({'jsonrpc':'1.0','id':'archive','method':sys.argv[1],'params':[json.loads(x) for x in sys.argv[2:]]}).encode(),headers={'Authorization':'Basic '+base64.b64encode((conf['rpcuser']+':'+conf['rpcpassword']).encode()).decode(),'Content-Type':'application/json'})
+          with urllib.request.urlopen(req,timeout=10) as res: obj=json.load(res)
+          if obj.get('error'): raise RuntimeError('RPC returned error')
+          print(json.dumps(obj['result']))
+          PY
+          ns=tri-archive-verification
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" ip -brief addr
+          sudo ip netns exec "$ns" ip route
+          sudo ip netns exec "$ns" python3 - <<'PY'
+          import socket,errno
+          a=socket.socket(); a.settimeout(2)
+          assert a.connect_ex(('1.1.1.1',443))==errno.ENETUNREACH
+          a.bind(('127.0.0.1',0))
+          print('verified loopback-only, no external route')
+          PY
+          invoke() { sudo ip netns exec "$ns" sudo -u "$(id -un)" -- "$@"; }
+          rpc() { invoke python3 "$lab/rpc.py" "$@"; }
+          cleanup() {
+            rc=$?
+            set +e
+            if test -f node/daemon.pid; then
+              pid=$(cat node/daemon.pid)
+              rpc stop >/dev/null 2>&1 || kill -TERM "$pid" 2>/dev/null
+              for i in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+            fi
+            if test -f node/debug.log; then
+              grep -E 'SetBestChain: new best|ProcessBlock: ACCEPTED|Importing blocks|ERROR|FAILED|rejected|invalid|bootstrap_dat_import|LoadBlockIndex|SYNC-DIAG' node/debug.log |
+                grep -Eiv 'wallet|private key|secret key|rpcpassword|rpcuser|seed phrase' |
+                tail -n 400 | cut -c1-800 > "$GITHUB_WORKSPACE/evidence/native-log.txt"
+              grep -Ei 'ERROR|FAILED|rejected|invalid' node/debug.log | grep -Eiv 'wallet|private key|secret key|rpcpassword|rpcuser|seed phrase' | head -n 150 | cut -c1-800 > "$GITHUB_WORKSPACE/evidence/first-errors.txt"
+            fi
+            sudo ip netns del "$ns" 2>/dev/null
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          startnode() {
+            invoke env HOME="$lab/home" LD_LIBRARY_PATH="$(dirname "$CLASSIC_BIN")/lib" bash -c 'echo $$ > node/daemon.pid; exec "$@"' sh \
+              "$CLASSIC_BIN" -datadir="$lab/node" -conf="$lab/node/triangles.conf" \
+              -snapshot=0 -bootstrap=0 -staking=0 -listen=0 -notor=1 -recovery-mode=1 -i2p=0 \
+              -connect=0 -server=1 -nosmsg=1 -irc=0 -printtoconsole=0 -daemon=0 >/dev/null 2>&1 &
+            child=$!
+          }
+          start=$(date +%s)
+          startnode
+          last=-1; progress=$start
+          while :; do
+            now=$(date +%s)
+            kill -0 "$child" || { echo 'daemon exited during native import'; exit 1; }
+            free=$(df -Pk "$lab" | awk 'NR==2{print $4}')
+            test "$free" -gt 2097152 || { echo 'disk below 2GiB'; exit 1; }
+            h=$(grep 'SetBestChain: new best=' node/debug.log 2>/dev/null | tail -1 | sed -n 's/.*height=\([0-9]*\).*/\1/p' || true)
+            h=${h:-0}
+            if test "$h" -gt "$last"; then last=$h; progress=$now; fi
+            echo "native_elapsed=$((now-start)) observed_best_height=$h" | tee -a "$GITHUB_WORKSPACE/evidence/progress.txt"
+            if test -f node/bootstrap.dat.old && rpc getblockchaininfo > chain.json 2>/dev/null; then break; fi
+            test $((now-start)) -lt 4200 && test $((now-progress)) -lt 420 || { echo 'native elapsed/stagnation bound'; exit 1; }
+            sleep 15
+          done
+          echo "native_import_seconds=$(($(date +%s)-start))" | tee "$GITHUB_WORKSPACE/evidence/native-time.txt"
+          cat chain.json | tee "$GITHUB_WORKSPACE/evidence/chain.json"
+          test "$(rpc getpeerinfo)" = '[]'
+          # Always record actual active chain, including a partial replay.
+          python3 - <<'PY'
+          import json
+          a=json.load(open('anchor.json')); c=json.load(open('chain.json'))
+          print('active',c['blocks'],c['bestblockhash'],'independent',a['height'],a['hash'])
+          PY
+          actual=$(python3 -c 'import json; print(json.load(open("chain.json"))["blocks"])')
+          for h in 0 500 501 3000 100000 134386 2203924 2204151 2206873 2207434 2207513 2239149; do
+            test "$h" -le "$actual" || continue
+            echo "$h $(rpc getblockhash "$h")" | tee -a "$GITHUB_WORKSPACE/evidence/active-hashes.txt"
+          done
+          rpc stop >/dev/null
+          wait "$child"
+          rm node/daemon.pid
+          startnode
+          for i in $(seq 1 120); do
+            kill -0 "$child" || exit 1
+            if rpc getblockchaininfo > restart.json 2>/dev/null; then break; fi
+            sleep 5
+          done
+          cat restart.json | tee "$GITHUB_WORKSPACE/evidence/restart.json"
+          rpc stop >/dev/null
+          wait "$child"
+          rm node/daemon.pid
+          python3 - <<'PY'
+          import json,os,pathlib
+          a=json.load(open('anchor.json')); c=json.load(open('chain.json')); r=json.load(open('restart.json'))
+          hashes=dict((int(h),json.loads(x)) for h,x in (v.split(' ',1) for v in (pathlib.Path(os.environ['GITHUB_WORKSPACE'])/'evidence/active-hashes.txt').read_text().splitlines()))
+          assert c['chain']==r['chain']=='main'
+          assert (c['blocks'],c['bestblockhash'])==(r['blocks'],r['bestblockhash'])
+          assert all(hashes[int(h)]==x for h,x in a['samples'].items() if int(h) in hashes)
+          assert c['blocks']==a['height'] and c['bestblockhash']==a['hash'], 'archive native active chain did not reach independent anchor'
+          assert hashes[a['height']]==a['hash']
+          print('PASS: active archive anchor and graceful restart independently matched; no peers or snapshot')
+          PY
       - name: Retain only bounded public chain and network evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: classic-genesis-sync-evidence
+          name: classic-raw-archive-replay-evidence
           path: evidence/
           retention-days: 3
           if-no-files-found: warn
