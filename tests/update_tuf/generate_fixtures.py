@@ -79,6 +79,7 @@ def make_repo(
     targets_version=2,
     snapshot_version=2,
     write_bootstrap=True,
+    managed_versions=(),
 ):
     """Write a complete TUF repository plus optional bootstrap root.json."""
     meta_dir = os.path.join(out_dir, "metadata")
@@ -124,6 +125,31 @@ def make_repo(
             path=name,
             unrecognized_fields={"custom": target_custom(product, version, platform, package)},
         )
+    for managed_version in managed_versions:
+        name = f"Cryptographic-Triangles-{managed_version}-win-x64-setup.exe"
+        payload = f"Disposable synthetic NSIS payload for {managed_version}; never executable".encode()
+        custom = target_custom("triangles_v5", managed_version, "windows-x64", "nsis")
+        manifest = {
+            **custom, "installer": name, "installer_sha256": hashlib.sha256(payload).hexdigest(),
+            "installer_length": len(payload),
+            "files": [
+                {"path": filename, "sha256": hashlib.sha256(f"{managed_version} {filename}".encode()).hexdigest(),
+                 "length": len(f"{managed_version} {filename}".encode())}
+                for filename in ("triangles-qt.exe", "uninstall.exe")
+            ],
+        }
+        manifest_bytes = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+        for filename, data, scope in ((name, payload, custom),
+                (name + ".managed.json", manifest_bytes, {**custom, "package": "nsis-inventory"})):
+            # Deliberately retain metadata but omit old installer bytes.
+            # Cached old inventory authentication must never download it.
+            if filename != name or managed_version == managed_versions[-1]:
+                with open(os.path.join(targets_dir, filename), "wb") as f:
+                    f.write(data)
+            targets.targets[filename] = TargetFile(
+                length=len(data), hashes={"sha256": hashlib.sha256(data).hexdigest()},
+                path=filename, unrecognized_fields={"custom": scope},
+            )
     targets_md = Metadata(targets)
     targets_md.sign(targets_s)
     targets_md.to_file(os.path.join(meta_dir, "targets.json"), JSONSerializer())
@@ -185,6 +211,10 @@ def main():
             targets_version=2,
             snapshot_version=2,
         )
+
+        if product == "triangles_v5":
+            make_repo(os.path.join(base, "managed-inventory"), product, spec["version"], [],
+                      spec["seed"], managed_versions=("6.2.6.8", "6.2.6.9"))
 
         # Expired timestamp (valid signatures, past expiry).
         make_repo(

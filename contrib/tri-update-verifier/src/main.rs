@@ -493,10 +493,158 @@ fn cmd_verify_target(f: &HashMap<String, String>) -> Value {
     json!({"ok": true, "authenticated": true})
 }
 
+
+const MAX_INVENTORY_BYTES: u64 = 1024 * 1024;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManagedInventory {
+    schema: u32,
+    product: String,
+    channel: String,
+    platform: String,
+    package: String,
+    version: String,
+    installer: String,
+    installer_sha256: String,
+    installer_length: u64,
+    files: Vec<ManagedFile>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManagedFile {
+    path: String,
+    sha256: String,
+    length: u64,
+}
+
+fn validate_managed_inventory(bytes: &[u8], version: &str, installer: &str,
+                              package_hash: &str, package_length: u64) -> Result<(), String> {
+    let m: ManagedInventory = serde_json::from_slice(bytes)
+        .map_err(|e| format!("invalid managed inventory: {e}"))?;
+    if m.schema != 1 || m.product != "triangles_v5" || m.channel != CHANNEL ||
+        m.platform != "windows-x64" || m.package != "nsis" || m.version != version ||
+        m.installer != installer || m.installer_sha256 != package_hash ||
+        m.installer_length != package_length || m.files.is_empty() || m.files.len() > 4096 {
+        return Err("managed inventory does not bind the authenticated installer".into());
+    }
+    let mut paths = std::collections::HashSet::new();
+    let mut total: u64 = 0;
+    for file in &m.files {
+        if file.path.is_empty() || file.path.len() > 240 ||
+            !file.path.is_ascii() || file.path.split('/').any(|part| {
+                part.is_empty() || part == "." || part == ".." || part.ends_with('.') ||
+                part.ends_with(' ') || part.bytes().any(|b| b < 32 ||
+                    matches!(b, b'\\' | b':' | b'*' | b'?' | b'"' | b'<' | b'>' | b'|'))
+            }) ||
+            !paths.insert(file.path.to_ascii_lowercase()) ||
+            hex_decode(&file.sha256).is_err() ||
+            file.sha256 != file.sha256.to_ascii_lowercase() || file.length > MAX_TARGET_BYTES {
+            return Err("unsafe or ambiguous managed inventory entry".into());
+        }
+        total = total.checked_add(file.length).ok_or("managed inventory size overflow")?;
+        if total > 2 * 1024 * 1024 * 1024 {
+            return Err("managed inventory exceeds extracted size bound".into());
+        }
+    }
+    if !paths.contains("triangles-qt.exe") || !paths.contains("uninstall.exe") {
+        return Err("managed inventory is missing wallet or uninstaller".into());
+    }
+    Ok(())
+}
+
+// Inventory is independently authenticated against current signed TUF
+// metadata, including the exact corresponding installer hash and length.
+// A preserved installed-version manifest does not authorize a downgrade:
+// this command returns only data, never an installer, and does not alter
+// the wallet high-water mark. Cached bytes avoid downloading old installers.
+fn cmd_managed_inventory(f: &HashMap<String, String>) -> Value {
+    let product = need(f, "product");
+    let channel = need(f, "channel");
+    let platform = need(f, "platform");
+    let package = need(f, "package");
+    if product != "triangles_v5" || channel != CHANNEL ||
+        platform != "windows-x64" || package != "nsis" {
+        fail("managed inventory only supports Classic Windows NSIS");
+    }
+    let version = need(f, "version");
+    let installed = need(f, "installed");
+    let high_water = need(f, "high-water");
+    let v = version_tuple(4, version).unwrap_or_else(|e| fail(&e));
+    let current = version_tuple(4, installed).unwrap_or_else(|e| fail(&e));
+    let hw = version_tuple(4, high_water).unwrap_or_else(|e| fail(&e));
+    if v != current && (v < current || v < hw) {
+        fail("inventory is neither installed nor eligible update version");
+    }
+    let installer = expected_package_name(platform, package, version)
+        .unwrap_or_else(|| fail("invalid installer version"));
+    let inventory_name = format!("{installer}.managed.json");
+    let repo = load_repository(f).unwrap_or_else(|e| fail(&e));
+    let installer_target = TargetName::new(installer.as_str()).unwrap_or_else(|e| fail(&e.to_string()));
+    let inventory_target = TargetName::new(inventory_name.as_str()).unwrap_or_else(|e| fail(&e.to_string()));
+    let p = repo.targets().signed.find_target(&installer_target, false)
+        .unwrap_or_else(|_| fail("installer package is absent from authenticated metadata"));
+    let i = repo.targets().signed.find_target(&inventory_target, false)
+        .unwrap_or_else(|_| fail("managed inventory is absent from authenticated metadata"));
+    for (entry, expected_type) in [(p, "nsis"), (i, "nsis-inventory")] {
+        let c = parse_custom(&entry.custom).unwrap_or_else(|e| fail(&e));
+        if c.product != product || c.channel != channel || c.platform != platform ||
+            c.package != expected_type || c.version != version {
+            fail("inventory or installer metadata scope mismatch");
+        }
+    }
+    if p.length == 0 || p.length > MAX_TARGET_BYTES ||
+        i.length == 0 || i.length > MAX_INVENTORY_BYTES {
+        fail("installer or inventory length exceeds bounds");
+    }
+    let bytes = if let Some(cached) = f.get("manifest-file") {
+        // Never trust this mutable cache without matching signed length/hash.
+        let meta = std::fs::metadata(cached).unwrap_or_else(|_| fail("cached inventory missing"));
+        if !meta.is_file() || meta.len() != i.length {
+            fail("cached inventory length mismatch");
+        }
+        use std::io::Read;
+        let file = std::fs::File::open(cached).unwrap_or_else(|_| fail("cached inventory unreadable"));
+        let mut bytes = Vec::new();
+        file.take(i.length + 1).read_to_end(&mut bytes)
+            .unwrap_or_else(|_| fail("cached inventory read failed"));
+        bytes
+    } else {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()
+            .unwrap_or_else(|e| fail(&e.to_string()));
+        rt.block_on(async {
+            use futures_util::StreamExt;
+            let stream = repo.read_target(&inventory_target).await
+                .unwrap_or_else(|e| fail(&e.to_string()))
+                .unwrap_or_else(|| fail("authenticated inventory target unavailable"));
+            tokio::pin!(stream);
+            let mut bytes = Vec::new();
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.unwrap_or_else(|e| fail(&e.to_string()));
+                if (bytes.len() as u64).saturating_add(chunk.len() as u64) > i.length {
+                    fail("inventory exceeded authenticated length");
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            bytes
+        })
+    };
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    if bytes.len() as u64 != i.length || digest != target_sha256(i) {
+        fail("managed inventory signed digest mismatch");
+    }
+    validate_managed_inventory(&bytes, version, &installer, &target_sha256(p), p.length)
+        .unwrap_or_else(|e| fail(&e));
+    let exact_text = String::from_utf8(bytes).unwrap_or_else(|_| fail("inventory is not UTF-8"));
+    json!({"ok":true, "authenticated":true, "inventory_name":inventory_name,
+        "sha256":digest, "manifest":exact_text})
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
-        fail("usage: tri-update-verifier <check|download|verify-target> [--flag value ...]");
+        fail("usage: tri-update-verifier <check|download|verify-target|managed-inventory> [--flag value ...]");
     }
     let cmd = args[0].as_str();
     let flags = parse_flags(&args[1..]);
@@ -504,7 +652,34 @@ fn main() {
         "check" => cmd_check(&flags),
         "download" => cmd_download(&flags),
         "verify-target" => cmd_verify_target(&flags),
+        "managed-inventory" => cmd_managed_inventory(&flags),
         _ => fail(&format!("unknown command: {cmd}")),
     };
     println!("{}", serde_json::to_string(&out).unwrap());
+}
+
+#[cfg(test)]
+mod managed_inventory_tests {
+    use super::*;
+    fn fixture() -> Value {
+        json!({"schema":1,"product":"triangles_v5","channel":"stable",
+            "platform":"windows-x64","package":"nsis","version":"6.2.6.9",
+            "installer":"Cryptographic-Triangles-6.2.6.9-win-x64-setup.exe",
+            "installer_sha256":"ab".repeat(32),"installer_length":300,
+            "files":[{"path":"triangles-qt.exe","sha256":"cd".repeat(32),"length":100},
+                     {"path":"uninstall.exe","sha256":"ef".repeat(32),"length":200}]})
+    }
+    fn valid(m: Value) -> bool {
+        validate_managed_inventory(&serde_json::to_vec(&m).unwrap(),"6.2.6.9",
+            "Cryptographic-Triangles-6.2.6.9-win-x64-setup.exe",&"ab".repeat(32),300).is_ok()
+    }
+    #[test]
+    fn bound_exact_install_inventory() {
+        assert!(valid(fixture()));
+        let mut m=fixture(); m["installer_sha256"]=json!("cd".repeat(32)); assert!(!valid(m));
+        let mut m=fixture(); m["version"]=json!("6.2.6.8"); assert!(!valid(m));
+        let mut m=fixture(); m["files"][0]["path"]=json!("../triangles-qt.exe"); assert!(!valid(m));
+        let mut m=fixture(); m["files"][1]["path"]=json!("TRIANGLES-QT.EXE"); assert!(!valid(m));
+        let mut m=fixture(); m["files"][0]["length"]=json!(0.25); assert!(!valid(m));
+    }
 }

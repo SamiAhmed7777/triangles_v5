@@ -131,3 +131,32 @@ no real wallets, funds, broadcast, or release publication.
   helper packaging per platform, independent review of restart-install and
   clean shutdown, and validation with production keys. Synthetic tests cover
   the verification and replacement logic, not a production signing ceremony.
+
+### Classic Windows managed application inventory
+
+A release publisher must extract the **exact final NSIS installer** into a
+fresh disposable stage and produce the separate target
+`Cryptographic-Triangles-{version}-win-x64-setup.exe.managed.json`
+using `python contrib/nsis/generate-managed-inventory.py --installer ...
+--stage ... --output ...`. The signed TUF target custom fields stay schema 1
+and use product `triangles_v5`, channel `stable`, platform
+`windows-x64`, package `nsis-inventory`, and the exact package version.
+The inventory bytes bind the exact signed installer name, SHA256 and length
+and enumerate the exact extracted managed files (including the uninstaller).
+
+Keep the installed-version manifest cache outside the managed application
+directory, and preserve its signed inventory target plus corresponding
+installer **metadata entry** in each current signed repository. The detached
+coordinator must re-authenticate both the installed and pending inventory
+against current TUF metadata using `managed-inventory`, even when manifest
+bytes are cached. It does not need to re-download the old installer.
+The helper authenticates only matching installed or eligible update
+versions; this command returns inventory bytes, not install permission.
+The transaction rechecks exact files and rejects unexpected files or data
+directory overlap. Missing, expired, changed or unsigned inventory fails
+closed. The unsigned local cache has no authority by itself.
+
+The installer manifest generator is unsigned release preparation only.
+Production activation still requires reviewed coordinator packaging outside
+the application directory, trusted metadata publishing, actual integrated
+package-to-relaunch acceptance and the one-time authenticated bootstrap.

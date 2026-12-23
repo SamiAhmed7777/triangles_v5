@@ -2,6 +2,9 @@
 #define TRIANGLES_UPDATE_CLIENT_H
 
 #include "updatepolicy.h"
+#ifdef _WIN32
+#include "windows_managed_transaction.h"
+#endif
 
 #include <QJsonObject>
 #include <QObject>
@@ -127,6 +130,21 @@ public:
     /// Verified download into the private staging directory (synchronous).
     bool downloadUpdate(const Release &rel, QString *stagedPath, QString *err = nullptr,
                         const std::function<void(quint64, quint64)> &progress = {});
+
+    /// Authenticate the exact installed or pending version inventory through
+    /// current TUF metadata. Cache bytes remain untrusted until reverified.
+    /// A missing cache can be fetched independently of the full installer.
+    bool authenticateWindowsManagedInventory(const QString &version,
+        const QString &cachedManifest, QByteArray *manifest, QString *err = nullptr);
+
+#ifdef _WIN32
+    /// Build both inventory lists for a trusted detached coordinator. The
+    /// caller supplies only fixed installed/stage/protected paths and nonce;
+    /// inventory bytes are independently authenticated by the verifier.
+    bool prepareWindowsManagedPlan(ManagedDirectoryPlan *plan,
+        const QString &installedManifestCache, const QString &pendingManifestCache,
+        QByteArray *pendingManifest = nullptr, QString *err = nullptr);
+#endif
 
     /// Async download for the GUI; emits downloadProgress/downloadFinished.
     void startDownload(const Release &rel);
