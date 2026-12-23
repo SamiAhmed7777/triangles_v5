@@ -92,7 +92,9 @@ deque<pair<int64_t, CInv> > vRelayExpiration;
 CCriticalSection cs_mapRelay;
 map<CInv, int64_t> mapAlreadyAskedFor;
 
-static deque<string> vOneShots;
+// Immediate seed dials carry their purpose: explicit -seednode is address-only,
+// built-in fleet seeds are ordinary sync peers.
+static deque<pair<string, bool> > vOneShots;
 CCriticalSection cs_vOneShots;
 
 set<CNetAddr> setservAddNodeAddresses;
@@ -100,10 +102,28 @@ CCriticalSection cs_setservAddNodeAddresses;
 
 static CSemaphore *semOutbound = nullptr;
 
-void AddOneShot(string strDest)
+static void QueueSeedDial(const string& strDest, bool fOneShot)
 {
     LOCK(cs_vOneShots);
-    vOneShots.push_back(strDest);
+    const pair<string, bool> request(strDest, fOneShot);
+    // Emergency reseeding may enqueue the same endpoint periodically.
+    for (const auto& pending : vOneShots)
+        if (pending == request)
+            return;
+    vOneShots.push_back(request);
+}
+
+void AddOneShot(string strDest)
+{
+    // Explicit -seednode remains a short-lived address discovery connection.
+    QueueSeedDial(strDest, true);
+}
+
+static void AddBootstrapPeer(const string& strDest)
+{
+    // A compiled fleet seed is a full peer. Keep it connected after addr
+    // discovery so initial block download can finish over slow Tor/I2P links.
+    QueueSeedDial(strDest, false);
 }
 
 unsigned short GetListenPort()
@@ -1716,18 +1736,18 @@ void ThreadOnionSeed(void* parg)
         addr.nTime = GetTime() - 3*nOneDay - GetRand(4*nOneDay);
         addrman.Add(addr, parsed);
 
-        // Queue for immediate direct connection (OneShot) — don't wait for
+        // Queue for immediate direct connection (normal peer) — don't wait for
         // addrman selection which deprioritizes stale timestamps
         std::string oneShotAddr = std::string(strOnionSeed[seed_idx][0])
                                 + ":" + std::to_string(seedPort);
-        AddOneShot(oneShotAddr);
+        AddBootstrapPeer(oneShotAddr);
         found++;
     }
 
-    printf("%d addresses from hardcoded .onion seeds (queued as OneShot)\n", found);
+    printf("%d addresses from hardcoded .onion seeds (queued as normal peers)\n", found);
 
     // Load hardcoded I2P (.b32.i2p) seeds for cross-network peer discovery.
-    // FULL-FLEET MESH (2026-12-07): these are now ALSO queued as OneShot, the
+    // FULL-FLEET MESH (2026-12-07): these are now ALSO queued for direct dial, the
     // same as the onion seeds. Previously they were added to addrman only and
     // left to the normal outbound connector, which deprioritizes the stale
     // timestamps we seed them with — so an I2P-only cold start could sit with
@@ -1753,7 +1773,7 @@ void ThreadOnionSeed(void* parg)
 
             std::string oneShotAddr = std::string(strI2PSeed[si][0])
                                     + ":" + std::to_string(seedPort);
-            AddOneShot(oneShotAddr);
+            AddBootstrapPeer(oneShotAddr);
             i2pFound++;
         }
         if (i2pFound > 0)
@@ -1761,7 +1781,7 @@ void ThreadOnionSeed(void* parg)
     }
 
     // Wait for Tor to establish circuits before attempting HTTPS seed fetch.
-    // The hardcoded OneShot connections can race ahead meanwhile.
+    // The hardcoded normal peer connections can race ahead meanwhile.
     printf("ThreadOnionSeed: waiting 20s for Tor circuits before HTTPS seed fetch...\n");
     for (int i = 0; i < 20 && !fShutdown; i++)
         MilliSleep(1000);
@@ -1849,7 +1869,7 @@ void ThreadOnionSeed(void* parg)
                 unsigned short seedPort = ResolveSeedPort(strOnionSeed[seed_idx][1]);
                 std::string oneShotAddr = std::string(strOnionSeed[seed_idx][0])
                                         + ":" + std::to_string(seedPort);
-                AddOneShot(oneShotAddr);
+                AddBootstrapPeer(oneShotAddr);
             }
             {
                 static const char *(*strI2PSeed)[2] = fTestNet ? strTestNetI2PSeed : strMainNetI2PSeed;
@@ -1863,7 +1883,7 @@ void ThreadOnionSeed(void* parg)
                     unsigned short seedPort = ResolveSeedPort(strI2PSeed[si][1]);
                     std::string oneShotAddr = std::string(strI2PSeed[si][0])
                                             + ":" + std::to_string(seedPort);
-                    AddOneShot(oneShotAddr);
+                    AddBootstrapPeer(oneShotAddr);
                 }
             }
 
@@ -2251,20 +2271,28 @@ void ThreadOpenConnections(void* parg)
 
 void static ProcessOneShot()
 {
-    string strDest;
+    // Do not pop a pending seed dial until an outbound slot is available.
+    // The grant is automatically released if the queue is empty or the
+    // destination is already connected.
+    CSemaphoreGrant grant(*semOutbound, true);
+    if (!grant)
+        return;
+
+    pair<string, bool> request;
     {
         LOCK(cs_vOneShots);
         if (vOneShots.empty())
             return;
-        strDest = vOneShots.front();
+        request = vOneShots.front();
         vOneShots.pop_front();
     }
+
+    if (FindNode(request.first.c_str()))
+        return;
+
     CAddress addr;
-    CSemaphoreGrant grant(*semOutbound, true);
-    if (grant) {
-        if (!OpenNetworkConnection(addr, &grant, strDest.c_str(), true))
-            AddOneShot(strDest);
-    }
+    if (!OpenNetworkConnection(addr, &grant, request.first.c_str(), request.second))
+        QueueSeedDial(request.first, request.second);
 }
 
 // triangles: stake miner thread
