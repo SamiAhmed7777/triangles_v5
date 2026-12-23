@@ -15,6 +15,7 @@
 #include "net.h"
 #include "syncmanager.h"
 #include "uint256.h"
+#include "util.h"
 
 #include <vector>
 
@@ -200,6 +201,47 @@ BOOST_AUTO_TEST_CASE(all_peers_banned_is_safe)
     // Must not crash, must not divide by zero, must request nothing.
     const unsigned int nQueued = g_syncManager.QueueBlocksParallel();
     BOOST_CHECK_EQUAL(nQueued, 0u);
+}
+
+// A full request window with no replies cannot suppress retries forever.
+// Test the production scheduler, not a separate reimplementation.
+BOOST_AUTO_TEST_CASE(full_window_expired_requests_are_reissued)
+{
+    g_syncManager.ResetForTesting();
+    struct MockTimeGuard {
+        ~MockTimeGuard() { SetMockTime(0); g_syncManager.ResetForTesting(); }
+    } guard;
+    SetMockTime(10000000);
+    Anchor anchor(500);
+    SyncPeer peer(0x0A00007f);
+    std::vector<CBlock> headers;
+    uint256 prev = anchor.hash;
+    for (int i = 0; i < 16; ++i) {
+        CBlock h = MakeTestHeader(prev, 1000000 + i, 0x1d00ffff);
+        prev = h.GetHash();
+        headers.push_back(h);
+    }
+    CNode dummy(INVALID_SOCKET, LoopbackAddr(0x0B00007f), "", true);
+    BOOST_REQUIRE(g_syncManager.ProcessHeaders(&dummy, headers));
+    const unsigned int cap = g_syncManager.CountInFlight();
+    BOOST_REQUIRE_EQUAL(cap, headers.size());
+    const uint256 first = headers.front().GetHash();
+    const int64_t initialTime = g_syncManager.GetRequestTime(first);
+    BOOST_REQUIRE_GT(initialTime, 0);
+    BOOST_CHECK_EQUAL(g_syncManager.QueueBlocksParallel(cap), 0u);
+    BOOST_CHECK_EQUAL(g_syncManager.CountInFlight(), cap);
+
+    // No delivery and all slots full: when the timeout expires, the first
+    // missing block and the rest of the window must be requested again.
+    SetMockTime(10000061);
+    BOOST_CHECK_EQUAL(g_syncManager.QueueBlocksParallel(cap), cap);
+    BOOST_CHECK_GT(g_syncManager.GetRequestTime(first), initialTime);
+    BOOST_CHECK_EQUAL(g_syncManager.CountInFlight(), cap);
+
+    // One accepted block releases exactly one slot, and repeated ticks
+    // never double-charge a live outstanding request.
+    g_syncManager.BlockAccepted(first);
+    BOOST_CHECK_EQUAL(g_syncManager.CountInFlight(), cap - 1);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
