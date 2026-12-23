@@ -1,0 +1,27 @@
+name: Targeted Windows shutdown handoff acceptance
+on:
+  push:
+    branches: ['verify/classic-windows-shutdown-handoff']
+permissions:
+  contents: read
+jobs:
+  windows-handoff:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: msys2/setup-msys2@66cd2cce69caa17b53920067426061ca1de3a884
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-qt5-base
+      - name: Compile native handoff and execute disposable process scenarios
+        shell: msys2 {0}
+        run: |
+          cmake -S tests/update_tuf -B build-handoff -G Ninja
+          cmake --build build-handoff --target tri_update_windows_shutdown_handoff_tests
+          ctest --test-dir build-handoff --output-on-failure -R '^tri_update_windows_shutdown_handoff_tests$' -V

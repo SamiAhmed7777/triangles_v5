@@ -74,3 +74,16 @@ enable_testing()
 add_test(NAME tri_update_tests COMMAND tri_update_tests)
 add_test(NAME tri_update_release_gating_tests COMMAND tri_update_release_gating_tests)
 add_test(NAME tri_update_restart_install_tests COMMAND tri_update_restart_install_tests)
+
+# Native Windows handoff proof with real disposable process handles, no installer.
+if(WIN32)
+    add_executable(tri_update_windows_shutdown_handoff_tests
+        test_windows_shutdown_handoff.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update/windows_shutdown_handoff.cpp)
+    target_include_directories(tri_update_windows_shutdown_handoff_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update)
+    target_link_libraries(tri_update_windows_shutdown_handoff_tests PRIVATE Qt5::Core bcrypt)
+    add_test(NAME tri_update_windows_shutdown_handoff_tests
+        COMMAND tri_update_windows_shutdown_handoff_tests)
+    set_tests_properties(tri_update_windows_shutdown_handoff_tests PROPERTIES TIMEOUT 90)
+endif()
