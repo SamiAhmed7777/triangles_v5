@@ -107,6 +107,7 @@ def peer_summary(peers):
         recv = int(p.get("lastrecv",0) or 0)
         rows.append({"transport":kind, "startingheight":p.get("startingheight"),
                      "version":p.get("version"), "blocksdelivered":p.get("blocksdelivered",0),
+                     "session_age_s":max(0,int(now-int(p.get("conntime",0)))) if p.get("conntime") else None,
                      "lastrecv_age_s":max(0, int(now-recv)) if recv else None,
                      "banscore":p.get("banscore")})
     return rows
@@ -150,8 +151,8 @@ def sync():
         args = [str(BINARY), "-datadir="+str(data), "-conf="+str(conf),
                 "-snapshot=0", "-bootstrap=0", "-listen=0", "-staking=0", "-printtoconsole"]
         report("start", state="empty datadir, snapshot and bootstrap disabled",
-               package_source="d84d102b2e85def5a04ad4d2ace51fe94e14ec87",
-               audited_master="aa60ccc35c051fb05b30bcfb4c263dc26ae225a7")
+               package_source="bdd3128e75a87b0bb80897178020a9f56f3563f2",
+               audited_master="d3ff448a213d1f45a678f6cf066ffca574903e52")
         child = subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  text=True, errors="replace", bufsize=1, start_new_session=True)
         t = threading.Thread(target=capture,args=(child.stdout,),daemon=True)
@@ -215,7 +216,7 @@ def sync():
                     last_report = now
                 # Compare exact historical checkpoints with independent TRI7
                 # API as we reach them, including the previous stalled heights.
-                for mark in (0,500,501,4641,10000,100000,1000000,2203924,REFERENCE_HEIGHT):
+                for mark in (0,500,501,3000,3001,4641,10000,100000,1000000,2203924,REFERENCE_HEIGHT):
                     if height < mark or mark in compared or now < next_mark_attempt.get(mark,0):
                         continue
                     next_mark_attempt[mark] = now + 300
@@ -223,8 +224,10 @@ def sync():
                         expected = ({
                             500: "0000000000a18e7ec72e0b43f15006a410e56ed51fcc3348eb696cc0557d0e52",
                             501: "000000000006c4bbcd2d9920fc9ac39b2f565a3676edeb250984e9909bc32aee",
+                            3000: "00000000003d471eb2766777f993f093944d5e1d76bb8637e7eb60b199689d95",
+                            3001: "00000000005b877fff940d6c869e8841e178d1e0db0b97f84e85cf315a7c0624",
                             REFERENCE_HEIGHT: REFERENCE_HASH
-                        }[mark] if mark in (500,501,REFERENCE_HEIGHT) else remote_hash(mark))
+                        }[mark] if mark in (500,501,3000,3001,REFERENCE_HEIGHT) else remote_hash(mark))
                     except Exception as e:
                         if isinstance(e, RuntimeError):
                             raise
