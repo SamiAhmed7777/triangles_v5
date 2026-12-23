@@ -277,6 +277,15 @@ CRocksTxDB::~CRocksTxDB()
     delete activeBatch;
 }
 
+bool CRocksTxDB::SyncOpenForUpdateShutdown()
+{
+    if (!g_rocksdb) return false;
+    const rocksdb::Status status = g_rocksdb->SyncWAL();
+    if (!status.ok())
+        printf("RocksDB update shutdown sync failed: %s\n", status.ToString().c_str());
+    return status.ok();
+}
+
 void CRocksTxDB::Close()
 {
     close_rocksdb();

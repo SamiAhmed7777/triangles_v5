@@ -264,6 +264,10 @@ int main(int argc, char *argv[])
                 guiref = 0;
             }
             // Shutdown the core and its threads, but don't exit Triangles-Qt here
+            #ifdef _WIN32
+            if (update::classicWindowsUpdateHandoff().isArmed())
+                RequireUpdateShutdownDurability();
+            #endif
             Shutdown(NULL);
         }
         else

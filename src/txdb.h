@@ -29,6 +29,10 @@ std::unique_ptr<CTxDBBase> MakeChainDB(const char* pszMode = "r+");
 // True when the configured chain-DB backend is RocksDB.
 bool IsRocksDbChainBackend();
 
+// Sync the selected, already-open backend's WAL after workers are stopped.
+// Never opens a missing database, wipes state, or invalidates active handles.
+bool SyncOpenChainDBForUpdateShutdown();
+
 // On-disk directory of the chain DB for the configured backend, e.g.
 // <datadir>/txleveldb (LevelDB) or <datadir>/rocksdb (RocksDB).
 std::filesystem::path GetChainDataDir();
