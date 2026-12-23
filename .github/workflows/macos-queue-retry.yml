@@ -1,0 +1,46 @@
+name: Retry cancelled macOS build
+
+# GitHub-hosted arm64 macOS runners have been queueing jobs (build-macos and
+# update-tests-macos) for 15+ minutes and
+# cancelling them without ever assigning a machine (runner_id 0, steps 0).
+# GitHub's rerun-failed-jobs endpoint re-runs all failed and cancelled jobs of
+# the run; that is what we want here because the macOS jobs are the only ones
+# that were cancelled.
+# build-macos needs an arm64 host (Homebrew Qt under /opt/homebrew), so it
+# cannot move to the healthy Intel pool; retry the run when a job was cancelled
+# in the queue instead. Max 3 attempts per run.
+
+on:
+  workflow_run:
+    workflows: ["Build All Platforms"]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry:
+    if: >-
+      (github.event.workflow_run.conclusion == 'failure' ||
+       github.event.workflow_run.conclusion == 'cancelled') &&
+      github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Re-run failed and cancelled jobs of a run whose macOS job was cancelled in the queue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run_id="${{ github.event.workflow_run.id }}"
+          cancelled=$(gh api --paginate "repos/${{ github.repository }}/actions/runs/$run_id/jobs?per_page=100" \
+            --jq '.jobs[] | select(.name=="build-macos" or .name=="update-tests-macos") | select(.conclusion=="cancelled") | select(.runner_id==0) | select((.steps|length)==0) | "\(.name) runner_id=\(.runner_id) steps=\(.steps|length)"')
+          if [ -z "$cancelled" ]; then
+            echo "no macOS job cancelled before getting a runner; nothing to retry"
+            exit 0
+          fi
+          echo "cancelled in the queue:"
+          echo "$cancelled"
+          gh api -X POST "repos/${{ github.repository }}/actions/runs/$run_id/rerun-failed-jobs"
+          echo "re-run requested for run $run_id (attempt ${{ github.event.workflow_run.run_attempt }} -> next)"
