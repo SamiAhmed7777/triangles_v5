@@ -15,24 +15,25 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           persist-credentials: false
-      - name: Retrieve previously built source-pinned Classic package
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: linux-daemon-deb
-          path: packaged
-          repository: SamiAhmed7777/triangles_v5
-          run-id: '51304867263'
-          github-token: ${{ github.token }}
-      - name: Verify and extract exact package without installing
+      - name: Retrieve and verify exact PR 72 package without installing
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          mkdir -p packaged
+          curl --fail --silent --show-error --location --max-time 180 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/SamiAhmed7777/triangles_v5/actions/artifacts/17661158327/zip" \
+            -o packaged/daemon.zip
+          echo "b464f6ed1ba980551982cfb26a70d5dc4fbdbf804eab9eb54571eb0dbbd7c9a5  packaged/daemon.zip" | sha256sum -c -
+          unzip -q packaged/daemon.zip -d packaged
           pkg=packaged/cryptographic-triangles-daemon_6.2.6_amd64.deb
-          echo "44a13eee1f9fd1e5d4c514ccff3f68fcc5fc6b890d6de39d37004df950a50b86  $pkg" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/classic-genesis-package"
           dpkg-deb -x "$pkg" "$RUNNER_TEMP/classic-genesis-package"
           root="$RUNNER_TEMP/classic-genesis-package/usr/lib/cryptographic-triangles"
-          echo "aebde98e46dffb8db7c8219846a4464e5ac0f17c3f27fed1c675b63f73c348ad  $root/trianglesd" | sha256sum -c -
+          echo "843a1cdf22229f7ebd44752187b023370e7f03341fc6c26d1ed472e6b1e31845  $root/trianglesd" | sha256sum -c -
           echo "CLASSIC_BIN=$root/trianglesd" >> "$GITHUB_ENV"
       - name: Sync real mainnet from genesis without snapshot; compare independent explorer
         shell: bash
