@@ -78,11 +78,18 @@ jobs:
           Assert-Present $generic
           Assert-Present $otherNew
           $data = Join-Path $env:APPDATA 'Triangles\wallet.dat'
-          Set-Content $data 'disposable-wallet-marker'
+          [IO.File]::WriteAllText($data, 'disposable-wallet-marker')
+          if ([IO.File]::ReadAllText($data) -cne 'disposable-wallet-marker') { throw 'Wallet marker fixture did not initialize' }
 
           # Stage extraction must not be an upgrade, even with a live installed
           # application and wallet marker in this disposable runner profile.
-          Set-Content -NoNewline $target 'disposable-installed-executable-marker'
+          [IO.File]::WriteAllText($target, 'disposable-installed-executable-marker')
+          if ([IO.File]::ReadAllText($target) -cne 'disposable-installed-executable-marker') { throw 'Installed application fixture marker did not initialize' }
+          function Assert-LiveMarkers($where) {
+            if (![IO.File]::Exists($target) -or [IO.File]::ReadAllText($target) -cne 'disposable-installed-executable-marker') { throw "Installed app marker changed $where" }
+            if (![IO.File]::Exists($data) -or [IO.File]::ReadAllText($data) -cne 'disposable-wallet-marker') { throw "Wallet marker changed $where" }
+          }
+          Assert-LiveMarkers 'before staging'
           $beforeRegistry = (Get-ItemProperty $arp).DisplayVersion
           $beforeShortcut = (Get-FileHash (Join-Path $newFolder "$display.lnk")).Hash
           $nonce = [Guid]::NewGuid().ToString('N') + [Guid]::NewGuid().ToString('N')
@@ -90,6 +97,7 @@ jobs:
           Assert-Absent $stage
           $staged = Start-Process -FilePath $setup -ArgumentList @('/S',"/TRI_STAGE_ONLY=$nonce") -Wait -PassThru
           if ($staged.ExitCode -ne 0) { throw "Stage extraction failed: $($staged.ExitCode)" }
+          Assert-LiveMarkers 'after initial stage extraction'
           Assert-Present (Join-Path $stage 'triangles-qt.exe')
           Assert-Present (Join-Path $stage 'tor\fixture.txt')
           Assert-Present (Join-Path $stage 'uninstall.exe')
@@ -102,6 +110,7 @@ jobs:
           Write-Host "PASS: stage sentinel exists BEFORE collision attempt ($stageMarker)"
           $stageBefore = Get-ChildItem -LiteralPath $stage -Recurse -File | Sort-Object FullName | ForEach-Object { "$($_.FullName)|$((Get-FileHash -LiteralPath $_.FullName).Hash)" }
           $reused = Start-Process -FilePath $setup -ArgumentList @('/S',"/TRI_STAGE_ONLY=$nonce") -Wait -PassThru
+          Assert-LiveMarkers 'after collision refusal'
           if ($reused.ExitCode -ne 10) { throw "Existing stage did not refuse with stage error: $($reused.ExitCode)" }
           if (!(Test-Path -LiteralPath $stage)) { throw 'Existing stage directory vanished' }
           Get-ChildItem -LiteralPath $stage -Recurse | Select-Object FullName,Length | Format-Table | Out-String | Write-Host
@@ -110,23 +119,23 @@ jobs:
           if (![IO.File]::Exists($stageMarker) -or [IO.File]::ReadAllText($stageMarker) -cne 'do not overwrite') { throw 'Existing stage marker missing or altered AFTER collision attempt' }
           $invalid = Start-Process -FilePath $setup -ArgumentList @('/S','/TRI_STAGE_ONLY=bad') -Wait -PassThru
           if ($invalid.ExitCode -ne 10) { throw "Malformed stage did not refuse with stage error: $($invalid.ExitCode)" }
-          if ((Get-Content $target) -ne 'disposable-installed-executable-marker') { throw 'Staging overwrote live application' }
+          Assert-LiveMarkers 'after malformed stage refusal'
           if ((Get-ItemProperty $arp).DisplayVersion -ne $beforeRegistry) { throw 'Staging changed installed registry metadata' }
           if ((Get-FileHash (Join-Path $newFolder "$display.lnk")).Hash -ne $beforeShortcut) { throw 'Staging changed shortcut' }
-          if ((Get-Content $data) -ne 'disposable-wallet-marker') { throw 'Staging changed wallet fixture' }
+          if ([IO.File]::ReadAllText($data) -ne 'disposable-wallet-marker') { throw 'Staging changed wallet fixture' }
           Write-Host 'PASS: nonce-derived stage-only extraction; collision and malformed requests refuse without altering installed app, registration or wallet'
           Install-Fixture
-          if ((Get-Content $data) -ne 'disposable-wallet-marker') { throw 'Upgrade changed wallet fixture' }
+          if ([IO.File]::ReadAllText($data) -ne 'disposable-wallet-marker') { throw 'Upgrade changed wallet fixture' }
           Uninstall-Fixture
           Assert-Present $otherOld
           Assert-Present $generic
           Assert-Present $otherNew
-          if ((Get-Content $data) -ne 'disposable-wallet-marker') { throw 'Uninstall changed wallet fixture' }
+          if ([IO.File]::ReadAllText($data) -ne 'disposable-wallet-marker') { throw 'Uninstall changed wallet fixture' }
           Remove-Item -LiteralPath $otherOld
           Install-Fixture
           Assert-Absent $generic
           Assert-Present $otherNew
           Uninstall-Fixture
           Assert-Present $otherNew
-          if ((Get-Content $data) -ne 'disposable-wallet-marker') { throw 'Uninstall changed wallet fixture' }
+          if ([IO.File]::ReadAllText($data) -ne 'disposable-wallet-marker') { throw 'Uninstall changed wallet fixture' }
           Write-Host 'PASS: install, upgrade, uninstall, side-by-side and wallet marker preservation'
