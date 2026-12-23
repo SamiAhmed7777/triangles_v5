@@ -59,6 +59,10 @@ bool decodeShutdownReceiver(const std::string& process, const std::string& pipe,
 // Enforce a bounded wait on the exact inherited process object, success exit
 // code, and exactly one matching nonce on the private pipe followed by EOF.
 // This closes the inherited handles on every return path.
+// Signal the inherited relaunch event only from a fully initialized GUI.
+// No effect on ordinary launches; missing/invalid handles are refused.
+bool signalManagedUpdateReady(const std::string& inheritedHandle);
+
 bool waitForVerifiedShutdown(HANDLE processHandle, HANDLE readPipe, HANDLE readyEvent,
                              const std::wstring& expectedParentImage,
                              const ShutdownNonce& expected, DWORD timeoutMs);

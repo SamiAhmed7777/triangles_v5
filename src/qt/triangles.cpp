@@ -23,6 +23,7 @@
 #include <QTranslator>
 #include <QSplashScreen>
 #include <QLibraryInfo>
+#include <QTimer>
 
 #if defined(TRIANGLES_NEED_QT_PLUGINS) && !defined(_TRIANGLES_QT_PLUGINS_INCLUDED)
 #define _TRIANGLES_QT_PLUGINS_INCLUDED
@@ -254,6 +255,19 @@ int main(int argc, char *argv[])
 
                 // Place this here as guiref has to be defined if we don't want to lose URIs
                 ipcInit(argc, argv);
+#ifdef _WIN32
+                // The detached, authenticated update coordinator gives the
+                // exact new process an inherited readiness event. Signal it
+                // only after wallet/core initialization and the normal GUI
+                // enters its event loop; ordinary launches have no handle.
+                const auto updateReady = GetArg("-tri-update-ready", std::string());
+                if (!updateReady.empty()) {
+                    QTimer::singleShot(0, &app, [updateReady]() {
+                        if (!ShutdownRequested())
+                            update::signalManagedUpdateReady(updateReady);
+                    });
+                }
+#endif
 
                 app.exec();
 
