@@ -721,6 +721,51 @@ static void testStateAndGuards()
     }
 }
 
+
+static void testAuthenticatedManagedInventory()
+{
+    QTemporaryDir tmp;
+    CHECK(tmp.isValid());
+    auto cfg = fixtureConfig(tmp.path(), QStringLiteral("managed-inventory"));
+    cfg.platform = QStringLiteral("windows-x64");
+    cfg.package = QStringLiteral("nsis");
+    UpdateManager mgr(cfg);
+    QString error;
+    Release release;
+    bool available = false;
+    CHECK_MSG(mgr.checkForUpdates(&release, &available, &error), error);
+    CHECK(available && release.versionString == QStringLiteral("6.2.6.9"));
+    const QString root = fixturesDir() + "/managed-inventory/targets/";
+    const QString oldName = QStringLiteral("Cryptographic-Triangles-6.2.6.8-win-x64-setup.exe");
+    const QString cached = tmp.filePath("old.managed.json");
+    CHECK(!QFileInfo::exists(root + oldName)); // no old installer to download
+    CHECK(QFile::copy(root + oldName + ".managed.json", cached));
+    QByteArray verified, next;
+    CHECK_MSG(mgr.authenticateWindowsManagedInventory(cfg.installed, cached, &verified, &error), error);
+    CHECK(!verified.isEmpty() && verified == readAll(cached));
+    CHECK_MSG(mgr.authenticateWindowsManagedInventory(release.versionString, QString(), &next, &error), error);
+    CHECK(!next.isEmpty() && next != verified);
+    CHECK(QJsonDocument::fromJson(next).object().value("installer_sha256").toString() == release.sha256);
+#ifdef _WIN32
+    ManagedDirectoryPlan plan;
+    QByteArray retained;
+    CHECK_MSG(mgr.prepareWindowsManagedPlan(&plan, cached, QString(), &retained, &error), error);
+    CHECK(plan.installedInventory.size() == 2 && plan.stagedInventory.size() == 2);
+    CHECK(retained == next);
+    CHECK(plan.installedInventory[0].sha256 != plan.stagedInventory[0].sha256);
+#endif
+    QByteArray bad = verified;
+    if (!bad.isEmpty()) bad[0] = '[';
+    writeAll(cached, bad);
+    CHECK(!mgr.authenticateWindowsManagedInventory(cfg.installed, cached, &verified, &error));
+    CHECK(verified.isEmpty());
+    CHECK(!mgr.authenticateWindowsManagedInventory(QStringLiteral("6.2.6.7"), QString(), &verified, &error));
+    CHECK(!mgr.authenticateWindowsManagedInventory(release.versionString, root + oldName + ".managed.json",
+                                                    &verified, &error));
+    CHECK(verified.isEmpty());
+    CHECK(mgr.highWater() == release.versionString);
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -734,6 +779,7 @@ int main(int argc, char **argv)
     std::printf("section scheme gating: %d checks, %d failures\n", g_checks, g_failures);
     testTufScenarios();
     testForegroundStagingGuards();
+    testAuthenticatedManagedInventory();
     std::printf("section tuf scenarios: %d checks, %d failures\n", g_checks, g_failures);
     testStateAndGuards();
     std::printf("section state/guards/install: %d checks, %d failures\n", g_checks, g_failures);

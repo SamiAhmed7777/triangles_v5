@@ -8,6 +8,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QJsonArray>
 #include <QJsonValue>
 #include <QUrl>
 
@@ -1203,6 +1204,104 @@ bool UpdateManager::applyPendingRestartInstall(const QString &stagedPath, const 
     // replaces anything — so this hook adds no new replacement path.
     return installUpdate(resolved, exePath, state, err);
 }
+
+
+bool UpdateManager::authenticateWindowsManagedInventory(const QString &version,
+    const QString &cachedManifest, QByteArray *manifest, QString *err)
+{
+    if (manifest) manifest->clear();
+    if (!manifest || m_corrupt || isDownloading()
+        || m_cfg.platform != QStringLiteral("windows-x64")
+        || m_cfg.package != QStringLiteral("nsis")
+        || m_cfg.trustRoot.isEmpty() || !QFileInfo::exists(m_cfg.trustRoot)) {
+        if (err) *err = QStringLiteral("managed Windows inventory unavailable");
+        return false;
+    }
+    if (!repositorySchemeAllowed(m_cfg.metadataUrl, m_cfg.targetsUrl, allowInsecureUpdateConfig(), err))
+        return false;
+    const bool installed = version == m_cfg.installed;
+    if (!installed && (!m_haveRelease || version != m_release.versionString ||
+                      !reAuthenticatePendingRelease(err))) {
+        if (err && err->isEmpty()) *err = QStringLiteral("no authenticated matching pending package");
+        return false;
+    }
+    QStringList args{QStringLiteral("managed-inventory")};
+    args << baseArgs()
+         << QStringLiteral("--product") << QStringLiteral("triangles_v5")
+         << QStringLiteral("--channel") << QStringLiteral("stable")
+         << QStringLiteral("--platform") << m_cfg.platform
+         << QStringLiteral("--package") << m_cfg.package
+         << QStringLiteral("--installed") << m_cfg.installed
+         << QStringLiteral("--high-water") << effectiveHighWater()
+         << QStringLiteral("--version") << version;
+    if (!cachedManifest.isEmpty())
+        args << QStringLiteral("--manifest-file") << cachedManifest;
+    QJsonObject proof;
+    if (!runVerifier(args, &proof, err)) return false;
+    const QByteArray bytes = proof.value(QStringLiteral("manifest")).toString().toUtf8();
+    const QString digest = proof.value(QStringLiteral("sha256")).toString();
+    const QJsonDocument parsed = QJsonDocument::fromJson(bytes);
+    const QJsonObject doc = parsed.object();
+    if (!proof.value(QStringLiteral("authenticated")).toBool(false)
+        || bytes.isEmpty() || bytes.size() > 1024*1024 || sha256Hex(bytes) != digest
+        || !parsed.isObject() || doc.value(QStringLiteral("version")).toString() != version
+        || (!installed && (doc.value(QStringLiteral("installer")).toString() != m_release.targetName
+            || doc.value(QStringLiteral("installer_sha256")).toString() != m_release.sha256
+            || doc.value(QStringLiteral("installer_length")).toDouble(-1) != double(m_release.length)))) {
+        if (err) *err = QStringLiteral("authenticated inventory is not bound to the selected package");
+        return false;
+    }
+    *manifest = bytes;
+    return true;
+}
+
+
+#ifdef _WIN32
+bool UpdateManager::prepareWindowsManagedPlan(ManagedDirectoryPlan *plan,
+    const QString &installedManifestCache, const QString &pendingManifestCache,
+    QByteArray *pendingManifest, QString *err)
+{
+    if (pendingManifest) pendingManifest->clear();
+    if (!plan || !m_haveRelease || installedManifestCache.isEmpty()) {
+        if (err) *err = QStringLiteral("managed application inventory bootstrap or pending release missing");
+        return false;
+    }
+    plan->installedInventory.clear();
+    plan->stagedInventory.clear();
+    QByteArray oldBytes, newBytes;
+    if (!authenticateWindowsManagedInventory(m_cfg.installed, installedManifestCache, &oldBytes, err)
+        || !authenticateWindowsManagedInventory(m_release.versionString, pendingManifestCache, &newBytes, err))
+        return false;
+    auto decode = [](const QByteArray &bytes, QList<ManagedFile> &out) {
+        const auto doc = QJsonDocument::fromJson(bytes).object();
+        const auto rows = doc.value(QStringLiteral("files")).toArray();
+        if (rows.isEmpty() || rows.size() > 4096) return false;
+        for (const auto &row : rows) {
+            if (!row.isObject()) return false;
+            const auto o = row.toObject();
+            const QString path = o.value(QStringLiteral("path")).toString();
+            const QString hash = o.value(QStringLiteral("sha256")).toString();
+            const double length = o.value(QStringLiteral("length")).toDouble(-1);
+            if (path.isEmpty() || !isHex64(hash) || length < 0 ||
+                length > double(kMaxTargetBytes) || double(quint64(length)) != length)
+                return false;
+            out.append({path, hash, quint64(length)});
+        }
+        return true;
+    };
+    QList<ManagedFile> oldFiles, newFiles;
+    if (!decode(oldBytes, oldFiles) || !decode(newBytes, newFiles)) {
+        if (err) *err = QStringLiteral("authenticated managed inventory has invalid entries");
+        return false;
+    }
+    // The transaction independently validates safe relative path spelling,
+    // exact inventories/no unexpected files, lengths and SHA256 before use.
+    plan->installedInventory = oldFiles;
+    plan->stagedInventory = newFiles;
+    if (pendingManifest) *pendingManifest = newBytes;
+    return true;
+}
+#endif
 
 bool UpdateManager::reAuthenticatePendingRelease(QString *err)
 {

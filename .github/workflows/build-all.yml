@@ -1286,6 +1286,49 @@ jobs:
           cmake --build build-upd
           TRI_UPDATE_VERIFIER="$VERIFIER" ctest --test-dir build-upd --output-on-failure
 
+      - name: Build actual disposable NSIS packages and signed synthetic repository
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $nsis = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'NSIS\makensis.exe'
+          if (!(Test-Path $nsis)) {
+            choco install nsis --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw 'NSIS installation failed' }
+          }
+          python -m pip install cryptography==50.0.0
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic fixture signing dependency failed' }
+          $root = Join-Path $env:GITHUB_WORKSPACE 'build-real-nsis'
+          New-Item -ItemType Directory -Force $root,dist,tor-files | Out-Null
+          Copy-Item build-upd\tri_update_windows_coordinator_tests.exe dist\triangles-qt.exe
+          [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE 'tor-files\fixture.txt'), 'fixture')
+          foreach ($edition in @('old','new')) {
+            $version = if ($edition -eq 'old') {'6.2.6.8'} else {'6.2.6.9'}
+            [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE 'dist\edition.txt'), $edition)
+            Push-Location contrib/nsis
+            & $nsis "/DVERSION=$version" setup.nsi
+            if ($LASTEXITCODE -ne 0) { throw 'NSIS compile failed' }
+            $filename = "Cryptographic-Triangles-$version-win-x64-setup.exe"
+            $installer = Join-Path $root $filename
+            Move-Item -LiteralPath $filename -Destination $installer
+            Pop-Location
+            $nonce = [Guid]::NewGuid().ToString('N') + [Guid]::NewGuid().ToString('N')
+            $extracted = Join-Path $env:TEMP "TRI-Classic-Stage-$nonce"
+            $p = Start-Process -FilePath $installer -ArgumentList @('/S',"/TRI_STAGE_ONLY=$nonce") -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "Package fixture extraction failed: $($p.ExitCode)" }
+            python contrib/nsis/generate-managed-inventory.py --installer $installer --stage $extracted --output "$installer.managed.json"
+            if ($LASTEXITCODE -ne 0) { throw 'Managed inventory generation failed' }
+            if ($edition -eq 'old') { Copy-Item -LiteralPath $extracted -Destination (Join-Path $root 'old-stage') -Recurse }
+          }
+          python tests/update_tuf/create_nsis_fixture.py --base tests/update_tuf/fixtures/triangles_v5/valid --old (Join-Path $root 'Cryptographic-Triangles-6.2.6.8-win-x64-setup.exe') --new (Join-Path $root 'Cryptographic-Triangles-6.2.6.9-win-x64-setup.exe') --out (Join-Path $root 'repo')
+          if ($LASTEXITCODE -ne 0) { throw 'Disposable TUF fixture signing failed' }
+      - name: Verify actual signed NSIS update from download to application relaunch
+        shell: msys2 {0}
+        run: |
+          export TRI_UPDATE_VERIFIER="$(cygpath -m "$GITHUB_WORKSPACE/contrib/tri-update-verifier/target/debug/tri-update-verifier.exe")"
+          export TRI_REAL_NSIS_REPO="$(cygpath -m "$GITHUB_WORKSPACE/build-real-nsis/repo")"
+          export TRI_REAL_NSIS_OLD_STAGE="$(cygpath -m "$GITHUB_WORKSPACE/build-real-nsis/old-stage")"
+          ./build-upd/tri_update_windows_coordinator_tests.exe --real-nsis-test-only
+
   update-tests-macos:
     runs-on: macos-15
     timeout-minutes: 45
