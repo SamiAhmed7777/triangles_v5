@@ -73,7 +73,13 @@ def run_variant(a, variant):
     env.update(QT_SCALE_FACTOR=str(scale), QT_ENABLE_HIGHDPI_SCALING='1',
                WINIT_X11_SCALE_FACTOR=str(scale))
     screen = '2560x1800x24' if scale == 2 else '1280x900x24'
-    dpi = 192 if scale == 2 else 96
+    # Qt combines its X11 DPI-derived scale with QT_SCALE_FACTOR. Setting
+    # both to 2 yielded a 4x wallet clipped by the 2x display. Exercise one
+    # actual 2x Qt device scale, without multiplying a second DPI factor.
+    # The Rust frontend's X11 scaling is unchanged.
+    dpi = 192 if scale == 2 and a.edition == 'tri7' else 96
+    if a.edition == 'classic':
+        env.update(QT_FONT_DPI='96')
     command = ['xvfb-run', '-a', '-s', f'-screen 0 {screen} -dpi {dpi} -nolisten tcp',
                'bash', '-c', 'openbox >/dev/null 2>&1 & wm=$!; trap "kill $wm 2>/dev/null || true" EXIT; sleep 0.5; "$@"',
                'bash', sys.executable, str(Path(__file__).resolve()), a.edition,
@@ -154,7 +160,12 @@ def capture(a):
                 time.sleep(.15)
             screenshot = frame()
             score = match(screenshot, refs, scale)
-            best = max(best, score)
+            if score > best:
+                best = score
+                # Retain the best candidate on failure, in addition to the
+                # final frame, so a scale mismatch can be diagnosed visually.
+                if a.case == 'high-dpi-minimum' and not seen:
+                    cv2.imwrite(str(a.output / 'best-match.png'), screenshot)
             if a.case == 'minimized':
                 if score >= .89:
                     raise RuntimeError('Startup artwork appeared during a minimized launch')
@@ -196,13 +207,15 @@ def capture(a):
                     if scale == 2:
                         w, h = geometry(wid)
                         if a.edition == 'classic':
-                            if w < 1200 or h < 900:
-                                raise RuntimeError(f'Qt high-DPI window did not scale: {w}x{h}')
+                            print(f'Qt high-DPI initial geometry: {w}x{h}', flush=True)
+                            screen_h, screen_w = screenshot.shape[:2]
+                            if not (1200 <= w <= screen_w and 900 <= h <= screen_h):
+                                raise RuntimeError(f'Qt high-DPI window wrongly scaled or clipped: {w}x{h}')
                             subprocess.run(['xdotool', 'windowsize', wid, '200', '200'], check=True, timeout=4)
                             time.sleep(.7)
                             w, h = geometry(wid)
-                            if w < 400 or h < 300:
-                                raise RuntimeError(f'Qt layout did not enforce a usable minimum: {w}x{h}')
+                            if not (400 <= w <= screen_w and 300 <= h <= screen_h):
+                                raise RuntimeError(f'Qt layout did not enforce an on-screen usable minimum: {w}x{h}')
                         elif not (2070 <= w <= 2100 and 1390 <= h <= 1420):
                             raise RuntimeError(f'TRI7 high-DPI minimum geometry mismatch: {w}x{h}')
                         cv2.imwrite(str(a.output / 'minimum-wallet.png'), frame())
