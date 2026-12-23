@@ -59,6 +59,12 @@ bool checkTargetMetadata(const LocalPolicy &local, const TargetCustom &custom,
 bool checkPayloadIntegrity(quint64 length, const QString &sha256,
                            const QByteArray &payload, QString *err = nullptr);
 QString currentPlatform();
+/// Release packaging is a local allowlist; an authenticated generic target
+/// is not a production installer. Synthetic targets require explicit test opt-in.
+QString productionPackageForPlatform(const QString &platform);
+bool checkPackageTargetName(const QString &platform, const QString &package,
+                            const QString &version, const QString &target,
+                            bool allowSyntheticFixture, QString *err = nullptr);
 
 } // namespace update
 

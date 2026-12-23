@@ -92,7 +92,16 @@ no real wallets, funds, broadcast, or release publication.
   policy (`updatepolicy.{h,cpp}`), persists the high-water mark durably before
   staging, downloads into a private staging directory with length/SHA256
   verification and partial cleanup, and offers Check and Download actions.
-  Background downloads follow an explicit check. The GUI cannot replace or
+  Background downloads follow an explicit check. The foreground Verify and download action refreshes authenticated metadata
+  before staging, rather than reusing a cached check. Classic accepts exact
+  production target types and release names: Windows x64 `nsis` /
+  `Cryptographic-Triangles-{version}-win-x64-setup.exe`, Linux x64 `deb` /
+  `cryptographic-triangles_{version}_amd64.deb`, macOS ARM64 `dmg` /
+  `Cryptographic-Triangles-v{version}-macos-arm64.dmg`. The generic
+  `package` / synthetic `.bin` target is accepted only by explicitly insecure
+  testing builds. Cached offers must also match the installed product/platform
+  and local package policy; production packages cannot use the synthetic
+  single-file replacement routine. The GUI cannot replace or
   restore the running wallet. The replacement and rollback routines are
   exercised on disposable files only. A separate installer with verified
   shutdown and platform package handling is still required. Restart installation

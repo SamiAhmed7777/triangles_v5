@@ -43,7 +43,7 @@ public:
         QString metadataUrl;
         QString targetsUrl;
         QString platform;
-        QString package = QStringLiteral("package");
+        QString package;     // exact supported release format (synthetic tests configure package explicitly)
         QString installed;
     };
 
@@ -170,6 +170,7 @@ private:
     QString effectiveHighWater() const;
     QString verifierPath() const;
     QStringList baseArgs() const;
+    bool releaseMatchesConfig(const Release &rel, QString *err) const;
     bool requireReadyForStaging(const Release &rel, QString *err) const;
     /// Re-authenticates the persisted release against the CURRENT TUF metadata
     /// before a restart install touches anything. The persisted release came

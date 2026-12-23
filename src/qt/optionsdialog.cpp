@@ -115,8 +115,10 @@ OptionsDialog::OptionsDialog(QWidget *parent) :
 
     QHBoxLayout *updBtns = new QHBoxLayout();
     QPushButton *checkBtn = new QPushButton(tr("Check for updates"), groupUpdates);
-    m_updateDownloadButton = new QPushButton(tr("Download update"), groupUpdates);
-    m_updateDownloadButton->setEnabled(false);
+    m_updateDownloadButton = new QPushButton(tr("Verify and download update"), groupUpdates);
+    const bool managedUpdatesConfigured = QFileInfo::exists(updCfg.trustRoot)
+        && !updCfg.package.isEmpty();
+    m_updateDownloadButton->setEnabled(managedUpdatesConfigured);
     updBtns->addWidget(checkBtn);
     updBtns->addWidget(m_updateDownloadButton);
     updLayout->addLayout(updBtns);
@@ -148,33 +150,43 @@ OptionsDialog::OptionsDialog(QWidget *parent) :
             m_updateStatusLabel->setText(tr("Update preference: %1").arg(err));
         }
     });
-    connect(checkBtn, &QPushButton::clicked, this, [this]() {
+    // Foreground action always refreshes authenticated metadata and downloads
+    // the resulting exact offer, never a stale previous check.
+    const auto setUpdateBusy = [this, checkBtn, managedUpdatesConfigured](bool busy) {
+        checkBtn->setEnabled(!busy);
+        m_updateDownloadButton->setEnabled(!busy && managedUpdatesConfigured);
+    };
+    const auto checkOrDownload = [this, setUpdateBusy](bool download) {
+        setUpdateBusy(true);
         update::Release rel;
         bool available = false;
         QString err;
         m_updateStatusLabel->setText(tr("Checking authenticated update metadata..."));
         if (!m_updateMgr->checkForUpdates(&rel, &available, &err)) {
             m_updateStatusLabel->setText(tr("Update check failed: %1").arg(err));
-            m_updateDownloadButton->setEnabled(false);
+            setUpdateBusy(false);
             return;
         }
         if (!available) {
             m_updateStatusLabel->setText(tr("Up to date."));
-            m_updateDownloadButton->setEnabled(false);
+            setUpdateBusy(false);
             return;
         }
         m_updateStatusLabel->setText(
             tr("Update %1 is available (authenticated TUF metadata).").arg(rel.versionString));
-        m_updateDownloadButton->setEnabled(true);
-        if (m_updateMgr->backgroundDownload()) {
+        if (download || m_updateMgr->backgroundDownload()) {
             m_updateStatusLabel->setText(
-                tr("Downloading %1 in the background...").arg(rel.versionString));
+                tr("Downloading and verifying %1...").arg(rel.versionString));
             m_updateMgr->startDownload(rel);
+            return;
         }
+        setUpdateBusy(false);
+    };
+    connect(checkBtn, &QPushButton::clicked, this, [checkOrDownload]() {
+        checkOrDownload(false);
     });
-    connect(m_updateDownloadButton, &QPushButton::clicked, this, [this]() {
-        m_updateStatusLabel->setText(tr("Downloading and verifying update..."));
-        m_updateMgr->startDownload(m_updateMgr->lastRelease());
+    connect(m_updateDownloadButton, &QPushButton::clicked, this, [checkOrDownload]() {
+        checkOrDownload(true);
     });
     connect(m_updateMgr, &update::UpdateManager::downloadProgress, this,
             [this](quint64 received, quint64 total) {
@@ -182,13 +194,14 @@ OptionsDialog::OptionsDialog(QWidget *parent) :
             tr("Downloading update: %1 / %2 bytes").arg(received).arg(total));
     });
     connect(m_updateMgr, &update::UpdateManager::downloadFinished, this,
-            [this](bool ok, const QString &pathOrError) {
+            [this, setUpdateBusy](bool ok, const QString &pathOrError) {
+        setUpdateBusy(false);
         if (!ok) {
             m_updateStatusLabel->setText(tr("Update download failed: %1").arg(pathOrError));
             return;
         }
         m_updateStatusLabel->setText(
-            tr("Update verified and staged. Installation and restore are unavailable while the wallet is running."));
+            tr("Update verified and staged. Automatic package installation is not enabled in this build."));
     });
     /* Network elements init */
 #ifndef USE_UPNP
