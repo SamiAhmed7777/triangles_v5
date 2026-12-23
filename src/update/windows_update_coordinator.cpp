@@ -94,21 +94,6 @@ Launch relaunch(const QString& exe, const QStringList& args, DWORD timeout, bool
     return Launch::Unknown;
 }
 }
-bool notifyManagedUpdateReady(const QString& arg)
-{
-    if (!arg.startsWith(readyPrefix)) return false;
-    const QString raw = arg.mid(QString::fromLatin1(readyPrefix).size());
-    bool ok = false;
-    const qulonglong value = raw.toULongLong(&ok);
-    if (!ok || raw != QString::number(value) || value == 0
-        || value >= std::numeric_limits<std::uintptr_t>::max()) return false;
-    HANDLE rawHandle = reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(value));
-    DWORD flags = 0;
-    if (!GetHandleInformation(rawHandle, &flags) || !(flags & HANDLE_FLAG_INHERIT)) return false;
-    if (!SetEvent(rawHandle)) return false;
-    CloseHandle(rawHandle);
-    return true;
-}
 
 ManagedUpdateResult runManagedWindowsUpdate(const ManagedDirectoryPlan& plan,
     HANDLE parent, HANDLE pipe, HANDLE ready, const ShutdownNonce& receipt,

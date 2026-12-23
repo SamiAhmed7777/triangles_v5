@@ -34,6 +34,7 @@ public:
     ~CRocksTxDB() override;
 
     void Close() override;
+    static bool SyncOpenForUpdateShutdown();
 
     bool TxnBegin() override;
     bool TxnCommit() override;

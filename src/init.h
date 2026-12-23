@@ -14,6 +14,8 @@ extern std::string strWalletFileName;
 void StartShutdown();
 void MarkShutdownFailure();
 int ShutdownExitCode();
+// The armed update handoff needs an acknowledged native chain WAL sync.
+void RequireUpdateShutdownDurability();
 bool ShutdownCompletedNormally();
 bool ShutdownRequested();
 void Shutdown(void* parg);

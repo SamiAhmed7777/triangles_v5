@@ -121,6 +121,21 @@ CTxDB::CTxDB(const char* pszMode)
     printf("Opened LevelDB successfully\n");
 }
 
+bool CTxDB::SyncOpenForUpdateShutdown()
+{
+    if (!txdb) return false;
+    // A non-null empty batch enters the normal LevelDB WAL write/sync
+    // path without changing any chain keys. A null batch is compaction,
+    // not a WAL sync, so deliberately pass the empty batch object.
+    leveldb::WriteBatch barrier;
+    leveldb::WriteOptions options;
+    options.sync = true;
+    const leveldb::Status status = txdb->Write(options, &barrier);
+    if (!status.ok())
+        printf("LevelDB update shutdown sync failed: %s\n", status.ToString().c_str());
+    return status.ok();
+}
+
 void CTxDB::Close()
 {
     delete txdb;

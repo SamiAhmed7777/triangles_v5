@@ -452,8 +452,13 @@ bool CWallet::ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase,
 
 void CWallet::SetBestChain(const CBlockLocator& loc)
 {
+    PersistBestChain(loc);
+}
+
+bool CWallet::PersistBestChain(const CBlockLocator& loc)
+{
     CWalletDB walletdb(strWalletFile);
-    walletdb.WriteBestBlock(loc);
+    return walletdb.WriteBestBlock(loc);
 }
 
 // This class implements an addrIncoming entry that causes pre-0.4

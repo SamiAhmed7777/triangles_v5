@@ -17,10 +17,6 @@ ManagedUpdateResult runManagedWindowsUpdate(const ManagedDirectoryPlan& plan,
     const QStringList& relaunchArguments, DWORD shutdownTimeout,
     DWORD startupTimeout, QString* error = nullptr);
 
-// Called by the actual relaunched GUI only after opening its wallet and
-// constructing the normal wallet window. The handle is inherited solely
-// from the detached helper; this changes no wallet state.
-bool notifyManagedUpdateReady(const QString& handleArgument);
 }
 #endif
 #endif

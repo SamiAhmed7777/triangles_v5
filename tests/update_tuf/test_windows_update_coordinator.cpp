@@ -58,7 +58,7 @@ static int restarted(const QStringList& args) {
     if (!write(args[2]+"/restarted.txt",edition)) return 3;
     if (args[3]!="no-ready") {
         for (const auto& arg:args)
-            if (arg.startsWith("-tri-update-ready=") && !notifyManagedUpdateReady(arg)) return 4;
+            if (arg.startsWith("-tri-update-ready=") && !signalManagedUpdateReady(arg.mid(QStringLiteral("-tri-update-ready=").size()).toStdString())) return 4;
     }
     QThread::msleep(1600);
     return 0;
