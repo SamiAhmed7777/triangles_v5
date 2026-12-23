@@ -114,9 +114,10 @@ WindowsShutdownHandoff& classicWindowsUpdateHandoff()
 }
 
 bool WindowsShutdownHandoff::launchReceiver(const std::wstring& executable,
-                                              const std::vector<std::wstring>& extraArguments)
+                                              const std::vector<std::wstring>& extraArguments,
+                                              DWORD readinessTimeoutMs)
 {
-    if (m_started || executable.empty() || !std::filesystem::path(executable).is_absolute()
+    if (!readinessTimeoutMs || readinessTimeoutMs > 120000 || m_started || executable.empty() || !std::filesystem::path(executable).is_absolute()
         || executable.find(L'\0') != std::wstring::npos)
         return false;
     for (const auto& arg : extraArguments) {
@@ -184,7 +185,7 @@ bool WindowsShutdownHandoff::launchReceiver(const std::wstring& executable,
     // A successful process launch is not readiness: require the receiver to
     // inspect the exact parent image and handles before permitting shutdown.
     HANDLE waitHandles[] = {ready.get(), startedProcess.get()};
-    if (WaitForMultipleObjects(2, waitHandles, FALSE, 5000) != WAIT_OBJECT_0
+    if (WaitForMultipleObjects(2, waitHandles, FALSE, readinessTimeoutMs) != WAIT_OBJECT_0
         || WaitForSingleObject(startedProcess.get(), 0) != WAIT_TIMEOUT)
         return false;
     m_started = true;

@@ -33,7 +33,8 @@ public:
     // executable must be the caller's trusted installed helper, never a
     // downloaded path. Arguments are passed directly to CreateProcessW.
     bool launchReceiver(const std::wstring& executable,
-                        const std::vector<std::wstring>& extraArguments = {});
+                        const std::vector<std::wstring>& extraArguments = {},
+                        DWORD readinessTimeoutMs = 5000);
     // Called exactly once by the parent after positively verified shutdown.
     // A false outcome closes the channel without writing a receipt.
     bool finish(bool cleanShutdown);

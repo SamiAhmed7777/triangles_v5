@@ -12,6 +12,11 @@
 #include "clientversion.h"
 #include "tor/tor_embedded.h"
 #include "updateclient.h"
+#ifdef Q_OS_WIN
+#include "update/windows_update_launcher.h"
+#include "main.h"
+#include "db.h"
+#endif
 
 #include <filesystem>
 
@@ -85,7 +90,7 @@ OptionsDialog::OptionsDialog(QWidget *parent) :
     updateDataDirFreeSpace();
 
     /* Authenticated software updates section (TUF metadata via the native
-       tri-update-verifier helper). The running GUI only checks and stages updates. */
+       tri-update-verifier helper). Installation requires the independently reviewed gate. */
     const QString installedVersion = QString("%1.%2.%3.%4")
         .arg(CLIENT_VERSION_MAJOR).arg(CLIENT_VERSION_MINOR)
         .arg(CLIENT_VERSION_REVISION).arg(CLIENT_VERSION_BUILD);
@@ -115,7 +120,14 @@ OptionsDialog::OptionsDialog(QWidget *parent) :
 
     QHBoxLayout *updBtns = new QHBoxLayout();
     QPushButton *checkBtn = new QPushButton(tr("Check for updates"), groupUpdates);
-    m_updateDownloadButton = new QPushButton(tr("Verify and download update"), groupUpdates);
+    const bool foregroundInstallEnabled =
+#ifdef Q_OS_WIN
+        update::UpdateManager::allowRestartInstall();
+#else
+        false;
+#endif
+    m_updateDownloadButton = new QPushButton(
+        foregroundInstallEnabled ? tr("Update now") : tr("Verify and download update"), groupUpdates);
     const bool managedUpdatesConfigured = QFileInfo::exists(updCfg.trustRoot)
         && !updCfg.package.isEmpty();
     m_updateDownloadButton->setEnabled(managedUpdatesConfigured);
@@ -128,7 +140,8 @@ OptionsDialog::OptionsDialog(QWidget *parent) :
     m_updateBackgroundCheck->setChecked(m_updateMgr->backgroundDownload());
     updLayout->addWidget(m_updateBackgroundCheck);
     auto *installNotice = new QLabel(
-        tr("Installation and restore require a separate installer after wallet shutdown."), groupUpdates);
+        foregroundInstallEnabled ? tr("Update now verifies the package, safely closes the wallet, installs and reopens it.")
+                                 : tr("Installation and restore require a separate installer after wallet shutdown."), groupUpdates);
     installNotice->setWordWrap(true);
     updLayout->addWidget(installNotice);
     QCheckBox *restartCheck = new QCheckBox(
@@ -157,6 +170,7 @@ OptionsDialog::OptionsDialog(QWidget *parent) :
         m_updateDownloadButton->setEnabled(!busy && managedUpdatesConfigured);
     };
     const auto checkOrDownload = [this, setUpdateBusy](bool download) {
+        m_updateForegroundRequested = download;
         setUpdateBusy(true);
         update::Release rel;
         bool available = false;
@@ -194,14 +208,67 @@ OptionsDialog::OptionsDialog(QWidget *parent) :
             tr("Downloading update: %1 / %2 bytes").arg(received).arg(total));
     });
     connect(m_updateMgr, &update::UpdateManager::downloadFinished, this,
-            [this, setUpdateBusy](bool ok, const QString &pathOrError) {
+            [this, setUpdateBusy, updCfg, foregroundInstallEnabled](bool ok, const QString &pathOrError) {
+        const bool installRequested = m_updateForegroundRequested && foregroundInstallEnabled;
+        m_updateForegroundRequested = false;
         setUpdateBusy(false);
         if (!ok) {
             m_updateStatusLabel->setText(tr("Update download failed: %1").arg(pathOrError));
             return;
         }
+#ifdef Q_OS_WIN
+        if (installRequested) {
+            // A background download never arms the shutdown receiver. Check
+            // the actual chain/wallet/DB locks, then check again immediately
+            // before the authenticated detached receiver is started.
+            const auto safety = []() {
+                update::UpdateManager::SafetyState state;
+                if (ShutdownRequested() || fShutdown || !pwalletMain) {
+                    state.dbShuttingDown = true;
+                    return state;
+                }
+                TRY_LOCK(cs_main, chainLock);
+                if (!chainLock) {
+                    state.broadcastBusy = true;
+                    state.stakingTransition = true;
+                    return state;
+                }
+                TRY_LOCK(pwalletMain->cs_wallet, walletLock);
+                if (!walletLock) {
+                    state.walletWriting = true;
+                    return state;
+                }
+                TRY_LOCK(bitdb.cs_db, dbLock);
+                if (!dbLock) state.walletWriting = true;
+                else {
+                    for (const auto& entry : bitdb.mapFileUseCount)
+                        if (entry.second > 0) state.walletWriting = true;
+                }
+                return state;
+            };
+            setUpdateBusy(true);
+            m_updateStatusLabel->setText(tr("Verifying installed files and preparing a safe restart..."));
+            m_updateStatusLabel->repaint();
+            QString error;
+            const QStringList protectedPaths{
+                QString::fromStdString(GetDataDir(false).string()),
+                QString::fromStdString(GetDataDir().string())};
+            if (!m_pendingDataDir.isEmpty()) {
+                error = tr("Finish or cancel the pending wallet data directory change first.");
+            } else if (update::armWindowsManagedUpdate(*m_updateMgr, updCfg, pathOrError,
+                protectedPaths, QCoreApplication::arguments().mid(1), safety, &error)) {
+                m_updateStatusLabel->setText(tr("Verified update is ready. Closing wallet safely..."));
+                StartShutdown();
+                return;
+            }
+            m_updateStatusLabel->setText(tr("Update not installed: %1").arg(error));
+            setUpdateBusy(false);
+            return;
+        }
+#endif
         m_updateStatusLabel->setText(
-            tr("Update verified and staged. Automatic package installation is not enabled in this build."));
+            foregroundInstallEnabled ? tr("Update verified and downloaded; use Update now to install.")
+                                     : tr("Update verified and staged. Automatic package installation is not enabled in this build."));
     });
     /* Network elements init */
 #ifndef USE_UPNP

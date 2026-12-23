@@ -409,14 +409,16 @@ jobs:
 
       - name: Set VERSION
         run: |
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_ENV
-          else
-            MAJOR=$(grep 'CLIENT_VERSION_MAJOR' src/clientversion.h | tr -d '\r' | awk '{print $3}')
-            MINOR=$(grep 'CLIENT_VERSION_MINOR' src/clientversion.h | tr -d '\r' | awk '{print $3}')
-            REV=$(grep 'CLIENT_VERSION_REVISION' src/clientversion.h | tr -d '\r' | awk '{print $3}')
-            echo "VERSION=${MAJOR}.${MINOR}.${REV}" >> $GITHUB_ENV
+          MAJOR=$(grep 'CLIENT_VERSION_MAJOR' src/clientversion.h | tr -d '\r' | awk '{print $3}')
+          MINOR=$(grep 'CLIENT_VERSION_MINOR' src/clientversion.h | tr -d '\r' | awk '{print $3}')
+          REV=$(grep 'CLIENT_VERSION_REVISION' src/clientversion.h | tr -d '\r' | awk '{print $3}')
+          BUILD=$(grep 'CLIENT_VERSION_BUILD' src/clientversion.h | tr -d '\r' | awk '{print $3}')
+          CLIENT_VERSION="${MAJOR}.${MINOR}.${REV}.${BUILD}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]] && [[ "${GITHUB_REF_NAME#v}" != "$CLIENT_VERSION" ]]; then
+            echo "Tagged Windows package version must match the compiled wallet and coordinator." >&2
+            exit 1
           fi
+          echo "VERSION=$CLIENT_VERSION" >> $GITHUB_ENV
 
       - name: Configure
         run: |
@@ -451,6 +453,8 @@ jobs:
         run: |
           mkdir -p dist
           cp build/bin/triangles-qt.exe dist/
+          cp build/bin/tri-update-coordinator.exe dist/
+          test -s dist/tri-update-coordinator.exe
           cp contrib/tri-update-verifier/target/release/tri-update-verifier.exe dist/
           test -s dist/tri-update-verifier.exe
           if [ -f trust/triangles_v5-update-root.json ]; then
@@ -509,6 +513,10 @@ jobs:
             fi
           done
 
+          ldd dist/tri-update-coordinator.exe | grep '/ucrt64' | awk '{print $3}' | while read dll; do
+            cp "$dll" dist/ 2>/dev/null || true
+          done
+          strip --strip-all dist/tri-update-coordinator.exe
           strip --strip-all dist/triangles-qt.exe
           echo "=== dist/ contents ==="
           find dist/ -type f | head -50
@@ -587,11 +595,25 @@ jobs:
       - name: Build NSIS installer
         run: makensis //DVERSION=$VERSION contrib/nsis/setup.nsi
 
-      - name: Upload installer
+      - name: Generate exact managed application inventory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = (Get-ChildItem contrib/nsis -Filter "Cryptographic-Triangles-${env:VERSION}-win-x64-setup.exe").FullName
+          if (!$installer) { throw 'Exact release installer missing' }
+          $nonce = [Guid]::NewGuid().ToString('N') + [Guid]::NewGuid().ToString('N')
+          $stage = Join-Path $env:TEMP "TRI-Classic-Stage-$nonce"
+          $p = Start-Process -FilePath $installer -ArgumentList @('/S',"/TRI_STAGE_ONLY=$nonce") -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw 'Exact package extraction refused' }
+          python contrib/nsis/generate-managed-inventory.py --installer $installer --stage $stage --output "$installer.managed.json"
+          if ($LASTEXITCODE -ne 0) { throw 'Managed inventory generation failed' }
+      - name: Upload installer and exact managed inventory
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-qt-setup
-          path: contrib/nsis/Cryptographic-Triangles-*-setup.exe
+          path: |
+            contrib/nsis/Cryptographic-Triangles-*-setup.exe
+            contrib/nsis/Cryptographic-Triangles-*-setup.exe.managed.json
 
   build-windows-daemon:
     runs-on: windows-latest
@@ -1194,6 +1216,7 @@ jobs:
           mkdir -p release
           # Windows Qt installer (setup.exe — includes Tor, Start Menu shortcuts, uninstaller)
           cp artifacts/windows-qt-setup/*.exe release/
+          cp artifacts/windows-qt-setup/*.exe.managed.json release/
           # Windows Qt portable zip (extract & run — no install required)
           cp artifacts/windows-qt-zip/*.zip release/
           # Windows daemon (zip with DLLs + Tor)
@@ -1300,6 +1323,10 @@ jobs:
           $root = Join-Path $env:GITHUB_WORKSPACE 'build-real-nsis'
           New-Item -ItemType Directory -Force $root,dist,tor-files | Out-Null
           Copy-Item build-upd\tri_update_windows_coordinator_tests.exe dist\triangles-qt.exe
+          Copy-Item build-upd\tri-update-coordinator.exe dist\tri-update-coordinator.exe
+          Copy-Item contrib\tri-update-verifier\target\debug\tri-update-verifier.exe dist\tri-update-verifier.exe
+          New-Item -ItemType Directory -Force dist\trust | Out-Null
+          Copy-Item tests\update_tuf\fixtures\triangles_v5\valid\root.json dist\trust\triangles_v5-update-root.json
           [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE 'tor-files\fixture.txt'), 'fixture')
           foreach ($edition in @('old','new')) {
             $version = if ($edition -eq 'old') {'6.2.6.8'} else {'6.2.6.9'}
@@ -1321,7 +1348,7 @@ jobs:
           }
           python tests/update_tuf/create_nsis_fixture.py --base tests/update_tuf/fixtures/triangles_v5/valid --old (Join-Path $root 'Cryptographic-Triangles-6.2.6.8-win-x64-setup.exe') --new (Join-Path $root 'Cryptographic-Triangles-6.2.6.9-win-x64-setup.exe') --out (Join-Path $root 'repo')
           if ($LASTEXITCODE -ne 0) { throw 'Disposable TUF fixture signing failed' }
-      - name: Verify actual signed NSIS update from download to application relaunch
+      - name: Verify actual packaged coordinator from foreground action to relaunch
         shell: msys2 {0}
         run: |
           export TRI_UPDATE_VERIFIER="$(cygpath -m "$GITHUB_WORKSPACE/contrib/tri-update-verifier/target/debug/tri-update-verifier.exe")"

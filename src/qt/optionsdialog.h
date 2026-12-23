@@ -78,6 +78,7 @@ private:
 
     // Authenticated software updates (built programmatically)
     update::UpdateManager *m_updateMgr;
+    bool m_updateForegroundRequested{false};
     QLabel *m_updateStatusLabel;
     QPushButton *m_updateDownloadButton;
     QCheckBox *m_updateBackgroundCheck;

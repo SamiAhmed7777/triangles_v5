@@ -608,8 +608,27 @@ if(BUILD_QT)
     # Windows resource file (.rc with version info and icon)
     if(WIN32)
         target_sources(triangles-qt PRIVATE qt/res/triangles-qt.rc
-            update/windows_shutdown_handoff.cpp)
+            update/windows_shutdown_handoff.cpp
+            update/windows_managed_transaction.cpp
+            update/windows_package_staging.cpp
+            update/windows_update_launcher.cpp)
         target_link_libraries(triangles-qt PRIVATE bcrypt)
+        # Detached helper is copied from its authenticated managed inventory
+        # to a fresh sibling before the installed app directory is renamed.
+        # Both GUI and helper retain the reviewed install gate (off by default).
+        add_executable(tri-update-coordinator
+            update/windows_update_helper_main.cpp
+            update/updateclient.cpp
+            update/updatepolicy.cpp
+            update/windows_managed_transaction.cpp
+            update/windows_shutdown_handoff.cpp
+            update/windows_update_coordinator.cpp
+            update/windows_package_staging.cpp
+            update/windows_update_launcher.cpp)
+        target_include_directories(tri-update-coordinator PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/update")
+        target_link_libraries(tri-update-coordinator PRIVATE Qt5::Core bcrypt)
         # Ensure RC compiler can find clientversion.h
         if(MINGW)
             set_source_files_properties(qt/res/triangles-qt.rc PROPERTIES
