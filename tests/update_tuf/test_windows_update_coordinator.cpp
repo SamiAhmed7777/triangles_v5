@@ -2,6 +2,7 @@
 // Disposable fixture only. No production wallet data or private keys.
 #include "windows_update_coordinator.h"
 #include "windows_package_staging.h"
+#include "windows_update_launcher.h"
 #include <QUrl>
 #include <QUuid>
 #include <filesystem>
@@ -11,6 +12,8 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QThread>
@@ -143,51 +146,75 @@ static bool scenario(const QString& name,ManagedUpdateResult expected) {
     } else if (QFileInfo::exists(root+"/restarted.txt")) return false;
     return true;
 }
+static int managedParent(const QStringList& args) {
+    if (args.size()!=4) return 2;
+    const QString root=args[2],package=args[3];
+    auto config=realConfig(root);
+    UpdateManager manager(config);
+    QString error;
+    if (!manager.loadState(&error)
+        || !armWindowsManagedUpdate(manager,config,package,QStringList{root+"/data"},
+            QStringList{"--restarted",root,"real-nsis"},
+            [](){return UpdateManager::SafetyState{};},&error)) {
+        std::fprintf(stderr,"actual foreground arm failed: %s\n",qPrintable(error));
+        return 3;
+    }
+    // Disposable fixture has no real wallet/core. The normal GUI's receipt
+    // is separately gated on real core shutdown durability.
+    return classicWindowsUpdateHandoff().finish(true) ? 0 : 4;
+}
 static bool realNsisScenario() {
     QTemporaryDir tmp;
     if (!tmp.isValid()) return false;
     const QString root=QDir::cleanPath(QDir::fromNativeSeparators(QFileInfo(tmp.path()).canonicalFilePath()));
-    const QString nonce=QUuid::createUuid().toString(QUuid::Id128)+QUuid::createUuid().toString(QUuid::Id128);
-    auto plan=realPlan(root,nonce);
-    const QString oldStage=qEnvironmentVariable("TRI_REAL_NSIS_OLD_STAGE");
     const QString repo=qEnvironmentVariable("TRI_REAL_NSIS_REPO");
+    const QString oldStage=qEnvironmentVariable("TRI_REAL_NSIS_OLD_STAGE");
     if (oldStage.isEmpty() || repo.isEmpty() || !QDir().mkpath(root+"/data")) return false;
     std::error_code ec;
     std::filesystem::copy(std::filesystem::path(oldStage.toStdWString()),
-                          std::filesystem::path(plan.installedDirectory.toStdWString()),
+                          std::filesystem::path((root+"/app").toStdWString()),
                           std::filesystem::copy_options::recursive,ec);
-    if (ec || !write(root+"/nonce.txt",nonce.toLatin1()) ||
-        !write(root+"/data/wallet.dat","unchanged wallet sentinel") ||
-        !QFile::copy(repo+"/targets/Cryptographic-Triangles-6.2.6.8-win-x64-setup.exe.managed.json",
-                     root+"/data/installed.managed.json")) return false;
-    UpdateManager manager(realConfig(root));
+    if (ec || !write(root+"/data/wallet.dat","unchanged wallet sentinel")) return false;
+    auto cfg=realConfig(root);
+    UpdateManager manager(cfg);
     Release release;
     bool available=false;
     QString error,package;
+    // Start with no old inventory cache and no old installer bytes. The
+    // actual foreground path must bootstrap the tiny signed inventory.
     if (!manager.checkForUpdates(&release,&available,&error) || !available
-        || !manager.downloadUpdate(release,&package,&error)
-        || !manager.prepareWindowsManagedPlan(&plan,root+"/data/installed.managed.json",QString(),nullptr,&error)
-        || !verifyManagedDirectory(plan.installedDirectory,plan.installedInventory)
-        || !stageWindowsInstaller(release,package,plan,&error)) {
-        std::fprintf(stderr,"actual NSIS staging failed: %s\n",qPrintable(error));
+        || !manager.downloadUpdate(release,&package,&error)) {
+        std::fprintf(stderr,"actual signed NSIS download failed: %s\n",qPrintable(error));
         return false;
     }
-    QProcess senderProcess;
-    senderProcess.start(plan.installedDirectory+"/triangles-qt.exe",
-        {"--parent",QCoreApplication::applicationFilePath(),root,"real-nsis"});
-    if (!senderProcess.waitForStarted(5000) || !senderProcess.waitForFinished(12000)
-        || senderProcess.exitStatus()!=QProcess::NormalExit || senderProcess.exitCode()!=0) return false;
+    QProcess parent;
+    parent.start(root+"/app/triangles-qt.exe",{"--managed-parent",root,package});
+    if (!parent.waitForStarted(5000) || !parent.waitForFinished(180000)
+        || parent.exitStatus()!=QProcess::NormalExit || parent.exitCode()!=0) {
+        std::fprintf(stderr,"actual managed parent failed: %s\n",parent.readAllStandardError().constData());
+        return false;
+    }
+    const QString resultPath=root+"/data/updates/last-managed-update.json";
     QElapsedTimer timer; timer.start();
     QByteArray result;
     while (timer.elapsed()<20000) {
-        result=read(root+"/result.txt");
+        result=read(resultPath);
         if (!result.isEmpty()) break;
         QThread::msleep(20);
     }
-    if (result!=QByteArray::number(static_cast<int>(ManagedUpdateResult::Installed))) return false;
-    WindowsManagedTransaction tx(plan);
-    if (!verifyManagedDirectory(plan.installedDirectory,plan.stagedInventory)
-        || !verifyManagedDirectory(tx.backupDirectory(),plan.installedInventory)
+    const auto report=QJsonDocument::fromJson(result).object();
+    if (report.value("result").toInt(-1)!=int(ManagedUpdateResult::Installed)) {
+        std::fprintf(stderr,"actual detached coordinator outcome: %s\n",result.constData());
+        return false;
+    }
+    const auto backups=QDir(root).entryList({"app.rollback-*"},QDir::Dirs|QDir::NoDotAndDotDot);
+    if (backups.size()!=1) return false;
+    const QString nonce=backups.first().mid(QStringLiteral("app.rollback-").size());
+    auto plan=realPlan(root,nonce);
+    if (!manager.prepareWindowsManagedPlan(&plan,managedInventoryCachePath(cfg.profileDir,cfg.installed),
+        managedInventoryCachePath(cfg.profileDir,release.versionString),nullptr,&error)
+        || !verifyManagedDirectory(plan.installedDirectory,plan.stagedInventory)
+        || !verifyManagedDirectory(root+'/'+backups.first(),plan.installedInventory)
         || read(root+"/restarted.txt")!="new" || read(root+"/data/wallet.dat")!="unchanged wallet sentinel")
         return false;
     QThread::msleep(1800);
@@ -198,10 +225,11 @@ int main(int argc,char** argv) {
     const auto args=app.arguments();
     if (args.size()>1 && args[1]=="--update-shutdown-receiver") return receiver(args);
     if (args.size()>1 && args[1]=="--parent") return sender(args);
+    if (args.size()>1 && args[1]=="--managed-parent") return managedParent(args);
     if (args.size()>1 && args[1]=="--restarted") return restarted(args);
     if (args.size()==2 && args[1]=="--real-nsis-test-only") {
         const bool passed=realNsisScenario();
-        std::printf("actual signed NSIS stage-to-relaunch: %s\n",passed?"PASS":"FAIL");
+        std::printf("actual packaged coordinator foreground stage-to-relaunch: %s\n",passed?"PASS":"FAIL");
         return passed?0:1;
     }
     int failures=0;

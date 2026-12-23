@@ -106,6 +106,7 @@ if(WIN32)
     add_executable(tri_update_windows_coordinator_tests
         test_windows_update_coordinator.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update/windows_package_staging.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update/windows_update_launcher.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update/updateclient.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update/updatepolicy.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update/windows_update_coordinator.cpp
@@ -114,8 +115,28 @@ if(WIN32)
     target_include_directories(tri_update_windows_coordinator_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update)
     target_link_libraries(tri_update_windows_coordinator_tests PRIVATE Qt5::Core bcrypt)
-    target_compile_definitions(tri_update_windows_coordinator_tests PRIVATE TRIANGLES_UPDATE_INSECURE_TESTING)
+    target_compile_definitions(tri_update_windows_coordinator_tests PRIVATE TRIANGLES_UPDATE_INSECURE_TESTING TRIANGLES_UPDATE_RESTART_INSTALL_REVIEWED)
     add_test(NAME tri_update_windows_coordinator_tests
         COMMAND tri_update_windows_coordinator_tests)
     set_tests_properties(tri_update_windows_coordinator_tests PROPERTIES TIMEOUT 120)
+endif()
+
+# Actual helper entry point with disposable-only gates, never a release target.
+if(WIN32)
+    add_executable(tri_update_test_coordinator_helper
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update/windows_update_helper_main.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update/updateclient.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update/updatepolicy.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update/windows_managed_transaction.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update/windows_shutdown_handoff.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update/windows_update_coordinator.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update/windows_package_staging.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update/windows_update_launcher.cpp)
+    target_include_directories(tri_update_test_coordinator_helper PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../src
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../src/update)
+    target_link_libraries(tri_update_test_coordinator_helper PRIVATE Qt5::Core bcrypt)
+    target_compile_definitions(tri_update_test_coordinator_helper PRIVATE
+        TRIANGLES_UPDATE_INSECURE_TESTING TRIANGLES_UPDATE_RESTART_INSTALL_REVIEWED)
+    set_target_properties(tri_update_test_coordinator_helper PROPERTIES OUTPUT_NAME tri-update-coordinator)
 endif()
