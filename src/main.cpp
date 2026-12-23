@@ -459,10 +459,24 @@ namespace
 
 static CCriticalSection cs_PostIbdWork;
 static bool fPostIbdWorkStarted = false;
+static bool fPostIbdWorkRunning = false;
+static bool fPostIbdWorkStopping = false;
+
+struct PostIbdWorkCompletion
+{
+    ~PostIbdWorkCompletion()
+    {
+        LOCK(cs_PostIbdWork);
+        fPostIbdWorkRunning = false;
+    }
+};
 
 static void ThreadPostIbdWork(void* parg)
 {
     RenameThread("Triangles-postibd");
+    // Running is recorded before NewThread so shutdown cannot mistake an
+    // undispatched worker for quiescence. Clear only after all wallet use.
+    PostIbdWorkCompletion completion;
 
     try
     {
@@ -508,6 +522,26 @@ static void ThreadPostIbdWork(void* parg)
 }
 
 } // namespace
+
+void StopPostIbdWork()
+{
+    {
+        LOCK(cs_PostIbdWork);
+        fPostIbdWorkStopping = true;
+    }
+    // Shutdown already sets fShutdown. The existing watchdog handles a
+    // stuck worker with nonzero process exit; never tear down the wallet
+    // or secure-message state while a detached rescan can still use it.
+    while (true)
+    {
+        {
+            LOCK(cs_PostIbdWork);
+            if (!fPostIbdWorkRunning)
+                return;
+        }
+        MilliSleep(20);
+    }
+}
 
 //////////////////////////////////////////////////////////////////////////////
 //
@@ -3061,9 +3095,10 @@ bool CBlock::SetBestChain(CTxDBBase& txdb, CBlockIndex* pindexNew)
             bool fStartPostIbdWork = false;
             {
                 LOCK(cs_PostIbdWork);
-                if (!fPostIbdWorkStarted)
+                if (!fPostIbdWorkStarted && !fPostIbdWorkStopping && !fShutdown)
                 {
                     fPostIbdWorkStarted = true;
+                    fPostIbdWorkRunning = true;
                     fStartPostIbdWork = true;
                 }
             }
@@ -3072,6 +3107,7 @@ bool CBlock::SetBestChain(CTxDBBase& txdb, CBlockIndex* pindexNew)
             {
                 LOCK(cs_PostIbdWork);
                 fPostIbdWorkStarted = false;
+                fPostIbdWorkRunning = false;
                 printf("Warning: post-IBD background work thread could not be started; scans skipped.\n");
             }
         }
