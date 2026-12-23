@@ -479,6 +479,39 @@ BOOST_AUTO_TEST_SUITE_END()
 // WipeChainDataDir
 // ───────────────────────────────────────────────────────────────────────────
 
+BOOST_AUTO_TEST_SUITE(update_shutdown_sync)
+
+BOOST_AUTO_TEST_CASE(sync_open_backend_preserves_data_and_refuses_closed_backend)
+{
+    ResetChainDBStatics();
+    for (const std::string kind : {std::string("rocksdb"), std::string("leveldb")}) {
+        mapArgs["-chaindb"] = kind;
+        const auto dir = GetChainDataDir();
+        BOOST_CHECK(!SyncOpenChainDBForUpdateShutdown());
+        BOOST_CHECK(!fs::exists(dir));
+        {
+            auto db = MakeChainDB("cr+");
+            BOOST_REQUIRE(db->WriteRawPublic("update-sync-fixture", "unchanged"));
+            BOOST_REQUIRE(SyncOpenChainDBForUpdateShutdown());
+            std::string value;
+            BOOST_REQUIRE(db->ReadRawPublic("update-sync-fixture", value));
+            BOOST_CHECK_EQUAL(value, "unchanged");
+            db->Close();
+        }
+        BOOST_CHECK(!SyncOpenChainDBForUpdateShutdown());
+        {
+            auto reopened = MakeChainDB("r+");
+            std::string value;
+            BOOST_REQUIRE(reopened->ReadRawPublic("update-sync-fixture", value));
+            BOOST_CHECK_EQUAL(value, "unchanged");
+            reopened->Close();
+        }
+    }
+    mapArgs.erase("-chaindb");
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
 BOOST_AUTO_TEST_SUITE(chaindb_wipe)
 
 BOOST_AUTO_TEST_CASE(wipe_removes_rocksdb_dir_when_flagged)
