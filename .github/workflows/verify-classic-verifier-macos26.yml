@@ -1,0 +1,205 @@
+name: Targeted Classic macOS 26 packaged verifier acceptance
+on:
+  push:
+    branches: ['verify/classic-verifier-macos26']
+permissions:
+  contents: read
+jobs:
+  build-macos:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+
+      - name: Test exclusive Tor state migration on the runner volume
+        run: |
+          fixture="$(mktemp -d "${RUNNER_TEMP}/tor-state.XXXXXX")"
+          trap 'rm -rf -- "$fixture"' EXIT
+          clang++ -std=c++17 -Wall -Wextra -Werror tests/tor/macos_state_rename.cpp -o "$fixture/test"
+          "$fixture/test" "$fixture"
+
+      - name: Set VERSION
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_ENV
+          else
+            MAJOR=$(grep 'CLIENT_VERSION_MAJOR' src/clientversion.h | tr -d '\r' | awk '{print $3}')
+            MINOR=$(grep 'CLIENT_VERSION_MINOR' src/clientversion.h | tr -d '\r' | awk '{print $3}')
+            REV=$(grep 'CLIENT_VERSION_REVISION' src/clientversion.h | tr -d '\r' | awk '{print $3}')
+            echo "VERSION=${MAJOR}.${MINOR}.${REV}" >> $GITHUB_ENV
+          fi
+
+      - name: Install dependencies
+        run: |
+          brew install cmake ninja qt@5 openssl@3 boost berkeley-db@5 leveldb rocksdb libevent miniupnpc zstd
+
+      - name: Configure
+        # Add -L/opt/homebrew/lib to the link line so rocksdb's
+        # transitive -lzstd resolves. /opt/homebrew/lib is only in the
+        # rpath (runtime), not the link-time search path, so cmake's
+        # default LIBRARY_PATH propagation isn't enough — we set the
+        # linker flags explicitly.
+        run: |
+          export PATH="/opt/homebrew/opt/qt@5/bin:$PATH"
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_QT=ON \
+            -DBUILD_DAEMON=OFF \
+            -DBUILD_TESTS=OFF \
+            -DUSE_UPNP=OFF \
+            -DUSE_I2P_EMBEDDED=ON \
+            -DBOOST_ROOT=/opt/homebrew/opt/boost \
+            -DBDB_INCLUDE_PATH=/opt/homebrew/opt/berkeley-db@5/include \
+            -DBDB_LIB_PATH=/opt/homebrew/opt/berkeley-db@5/lib \
+            -DOPENSSL_ROOT_DIR=/opt/homebrew/opt/openssl@3 \
+            -DEVENT_INCLUDE_PATH=/opt/homebrew/opt/libevent/include \
+            -DEVENT_LIB_PATH=/opt/homebrew/opt/libevent/lib \
+            -DMINIUPNPC_INCLUDE_PATH=/opt/homebrew/opt/miniupnpc/include \
+            -DMINIUPNPC_LIB_PATH=/opt/homebrew/opt/miniupnpc/lib \
+            -DQt5_DIR=/opt/homebrew/opt/qt@5/lib/cmake/Qt5 \
+            -DCMAKE_LIBRARY_PATH=/opt/homebrew/lib \
+            -DCMAKE_EXE_LINKER_FLAGS="-L/opt/homebrew/lib" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-L/opt/homebrew/lib"
+
+      - name: Build libtor (embedded Tor static lib)
+        # macOS Qt GUI also transitively links -ltor via triangles_common.
+        # macOS Qt is built with @rpath embedded, so libtor needs to be
+        # at the configured TOR_SOURCE_ROOT location.
+        run: |
+          brew install libevent openssl@3 autoconf automake libtool zlib zstd
+          export PATH="/opt/homebrew/opt/automake/bin:/opt/homebrew/opt/libtool/bin:$PATH"
+          LIBEVENT_DIR=/opt/homebrew/opt/libevent \
+            OPENSSL_DIR=/opt/homebrew/opt/openssl@3 \
+            ZLIB_DIR=/opt/homebrew/opt/zlib \
+            bash src/tor/build-libtor.sh
+
+      - name: Build libi2pd (embedded I2P static lib)
+        # HOMEBREW=1 tells the i2pd Makefile to use Homebrew paths.
+        run: HOMEBREW=1 bash src/i2p/build-libi2pd.sh
+
+      - name: Build
+        run: cmake --build build -j$(sysctl -n hw.ncpu)
+
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build production TUF verifier
+        run: cargo build --release --locked --no-default-features --manifest-path contrib/tri-update-verifier/Cargo.toml
+
+      - name: Create .app bundle
+        run: |
+          export PATH="/opt/homebrew/opt/qt@5/bin:$PATH"
+          macdeployqt build/bin/Triangles-Qt.app -verbose=1 || \
+          macdeployqt build/bin/triangles-qt.app -verbose=1 || true
+
+      - name: Bundle non-Qt dylibs into app
+        run: |
+          # Find the .app bundle
+          APP=$(find build/bin -name "*.app" -maxdepth 1 | head -1)
+          if [ -z "$APP" ]; then
+            echo "No .app bundle found, creating one manually..."
+            APP="build/bin/Triangles-Qt.app"
+            mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks"
+            cp build/bin/triangles-qt "$APP/Contents/MacOS/Triangles-Qt"
+          fi
+          FRAMEWORKS="$APP/Contents/Frameworks"
+          BINARY=$(find "$APP/Contents/MacOS" -type f -perm +111 | head -1)
+
+          # Copy Homebrew dylibs that macdeployqt doesn't handle
+          for lib in boost_system boost_filesystem boost_thread boost_program_options boost_chrono; do
+            DYLIB=$(otool -L "$BINARY" | grep "$lib" | awk '{print $1}')
+            if [ -n "$DYLIB" ] && [ -f "$DYLIB" ]; then
+              cp "$DYLIB" "$FRAMEWORKS/"
+              BASENAME=$(basename "$DYLIB")
+              install_name_tool -change "$DYLIB" "@executable_path/../Frameworks/$BASENAME" "$BINARY"
+            fi
+          done
+          for lib in libssl libcrypto libevent libdb_cxx libminiupnpc libsodium; do
+            DYLIB=$(otool -L "$BINARY" | grep "$lib" | awk '{print $1}')
+            if [ -n "$DYLIB" ] && [ -f "$DYLIB" ]; then
+              cp "$DYLIB" "$FRAMEWORKS/"
+              BASENAME=$(basename "$DYLIB")
+              install_name_tool -change "$DYLIB" "@executable_path/../Frameworks/$BASENAME" "$BINARY"
+            fi
+          done
+
+          echo "=== Final dylib dependencies ==="
+          otool -L "$BINARY" | head -30
+
+      - name: Bundle Tor into app
+        # Resilient download: archive.torproject.org occasionally times out
+        # from Azure westus egress (observed 2026-07-03: macOS job exit code 6
+        # after exactly 30s of curl hang). --retry 3 with --retry-connrefused
+        # handles transient connection refusals and timeouts; --fail-with-body
+        # surfaces HTTP error bodies so the next failure isn't silent.
+        run: |
+          set -euo pipefail
+          TOR_VERSION="15.0.9"
+          TOR_SHA256="8ab84587b09b0053e85a137969b501744fa14640aa126af6e36997189950d254"
+          curl -fSL --connect-timeout 15 --max-time 120 \
+            --retry 3 --retry-delay 5 --retry-connrefused --retry-all-errors \
+            "https://archive.torproject.org/tor-package-archive/torbrowser/${TOR_VERSION}/tor-expert-bundle-macos-aarch64-${TOR_VERSION}.tar.gz" \
+            -o tor-bundle.tar.gz
+          printf '%s  %s\n' "$TOR_SHA256" tor-bundle.tar.gz | shasum -a 256 --check -
+          mkdir -p tor-extract && tar -xzf tor-bundle.tar.gz -C tor-extract
+          APP=$(find build/bin -name "*.app" -maxdepth 1 | head -1)
+          mkdir -p "$APP/Contents/MacOS/tor"
+          cp tor-extract/tor/tor "$APP/Contents/MacOS/tor/"
+          chmod +x "$APP/Contents/MacOS/tor/tor"
+          [ -d tor-extract/data ] && cp -r tor-extract/data "$APP/Contents/MacOS/tor/data"
+
+      - name: Bundle production TUF verifier
+        run: |
+          set -euo pipefail
+          APP=$(find build/bin -name "*.app" -maxdepth 1 | head -1)
+          test -n "$APP"
+          install -m 0755 contrib/tri-update-verifier/target/release/tri-update-verifier "$APP/Contents/MacOS/tri-update-verifier"
+          if [ -f trust/triangles_v5-update-root.json ]; then
+            mkdir -p "$APP/Contents/MacOS/trust"
+            install -m 0644 trust/triangles_v5-update-root.json "$APP/Contents/MacOS/trust/triangles_v5-update-root.json"
+          else
+            echo "Classic production trust root absent: the built-in updater remains disabled."
+          fi
+
+      - name: Create DMG
+        run: |
+          APP=$(find build/bin -name "*.app" -maxdepth 1 | head -1)
+          mkdir -p dmg_contents
+          cp -R "$APP" dmg_contents/
+          ln -s /Applications dmg_contents/Applications
+          hdiutil create -volname "Cryptographic Triangles" \
+            -srcfolder dmg_contents \
+            -ov -format UDZO \
+            "Cryptographic-Triangles-v${VERSION}-macos-arm64.dmg"
+
+      - name: Verify packaged ARM64 production helper (no network or trust keys)
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          DMG="$(find . -maxdepth 1 -name 'Cryptographic-Triangles-v*-macos-arm64.dmg' -print -quit)"
+          test -n "$DMG"
+          fixture="$(mktemp -d "$RUNNER_TEMP/classic-packaged.XXXXXX")"
+          mkdir "$fixture/mount"
+          hdiutil attach -readonly -nobrowse -mountpoint "$fixture/mount" "$DMG"
+          trap 'hdiutil detach "$fixture/mount" >/dev/null' EXIT
+          APP="$(find "$fixture/mount" -maxdepth 1 -name '*.app' -print -quit)"
+          test -n "$APP"
+          HELPER="$APP/Contents/MacOS/tri-update-verifier"
+          test -x "$HELPER"
+          file "$HELPER"
+          lipo -verify_arch arm64 "$HELPER"
+          otool -L "$HELPER"
+          test ! -e "$APP/Contents/MacOS/trust/triangles_v5-update-root.json"
+          set +e
+          RESULT=$("$HELPER" check --product triangles_v5 --channel stable --platform macos-arm64 --package dmg --installed 6.2.6.8 --high-water 6.2.6.8 --trust-root "$fixture/absent.json" --metadata-url file:///nonexistent/ --targets-url file:///nonexistent/ --datastore "$fixture/state" 2>&1)
+          CODE=$?
+          set -e
+          test "$CODE" -ne 0
+          printf '%s\n' "$RESULT"
+          printf '%s\n' "$RESULT" | grep -F 'refusing non-https update repository'
+          echo 'PASS: actual DMG contains executable ARM64 production verifier; synthetic transport refused and no production root shipped'
+
+      - name: Upload DMG
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: macos-arm64-dmg
+          path: "*.dmg"
