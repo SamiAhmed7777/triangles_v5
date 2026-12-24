@@ -413,7 +413,13 @@ jobs:
         # TLS_ERROR at write client hello"), so the wallet never bootstraps
         # Tor and has no peers. Install the last 3.x package explicitly.
         run: |
+          # Keep the 4.x runtime DLLs: tools installed by msys2/setup-msys2
+          # (cmake, curl) link libcrypto-4-x64.dll, and pacman -U removes them
+          # when downgrading (cmake then dies with exit 127). The build itself
+          # compiles and links against the 3.6.5 headers/import libs.
+          cp /ucrt64/bin/libcrypto-4-x64.dll /ucrt64/bin/libssl-4-x64.dll /tmp/ || true
           pacman -U --noconfirm https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-openssl-3.6.5-1-any.pkg.tar.zst
+          cp /tmp/libcrypto-4-x64.dll /tmp/libssl-4-x64.dll /ucrt64/bin/ || true
           openssl version
 
       - name: Set VERSION
@@ -661,7 +667,13 @@ jobs:
         # TLS_ERROR at write client hello"), so the wallet never bootstraps
         # Tor and has no peers. Install the last 3.x package explicitly.
         run: |
+          # Keep the 4.x runtime DLLs: tools installed by msys2/setup-msys2
+          # (cmake, curl) link libcrypto-4-x64.dll, and pacman -U removes them
+          # when downgrading (cmake then dies with exit 127). The build itself
+          # compiles and links against the 3.6.5 headers/import libs.
+          cp /ucrt64/bin/libcrypto-4-x64.dll /ucrt64/bin/libssl-4-x64.dll /tmp/ || true
           pacman -U --noconfirm https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-openssl-3.6.5-1-any.pkg.tar.zst
+          cp /tmp/libcrypto-4-x64.dll /tmp/libssl-4-x64.dll /ucrt64/bin/ || true
           openssl version
 
       - name: Configure
