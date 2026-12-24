@@ -76,4 +76,27 @@ BOOST_AUTO_TEST_CASE(remote_manifest_rejects_non_snapshot_canonical_file)
     BOOST_CHECK_NE(error.find("not a UTXO snapshot"), std::string::npos);
 }
 
+BOOST_AUTO_TEST_CASE(block_file_sidecar_parses_sha256sum_output)
+{
+    std::string sha;
+    const std::string upper =
+        "87C1C2CB9F3C89E7CA89BE878B4942A2BEA9DFA3CF2E35C2F2DB0759FEAD635D  blk0001.dat\n";
+    BOOST_REQUIRE(Bootstrap::ParseBlockFileSha256(upper, sha));
+    BOOST_CHECK_EQUAL(sha, "87c1c2cb9f3c89e7ca89be878b4942a2bea9dfa3cf2e35c2f2db0759fead635d");
+    // Leading whitespace is tolerated; the filename tail is ignored.
+    BOOST_REQUIRE(Bootstrap::ParseBlockFileSha256("  " + upper, sha));
+    BOOST_CHECK_EQUAL(sha.size(), 64u);
+}
+
+BOOST_AUTO_TEST_CASE(block_file_sidecar_rejects_malformed_text)
+{
+    std::string sha;
+    BOOST_CHECK(!Bootstrap::ParseBlockFileSha256("", sha));
+    BOOST_CHECK(!Bootstrap::ParseBlockFileSha256("deadbeef  blk0001.dat\n", sha));
+    BOOST_CHECK(!Bootstrap::ParseBlockFileSha256(
+        "zzc1c2cb9f3c89e7ca89be878b4942a2bea9dfa3cf2e35c2f2db0759fead635d  blk0001.dat", sha));
+    BOOST_CHECK(!Bootstrap::ParseBlockFileSha256(
+        "87c1c2cb9f3c89e7ca89be878b4942a2bea9dfa3cf2e35c2f2db0759fead635  blk0001.dat", sha));
+}
+
 BOOST_AUTO_TEST_SUITE_END()

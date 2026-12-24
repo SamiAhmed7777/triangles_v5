@@ -1301,7 +1301,10 @@ bool AppInit2()
             printf("Bootstrap: no blockchain data found; remote bootstrap is disabled unless -bootstrap is set.\n");
         }
 
-    if (wantsBootstrap)
+    // Only bootstrap when there is no chain database yet: with -bootstrap on
+    // every start the node would re-download the block file and re-index the
+    // whole chain each time it is restarted.
+    if (wantsBootstrap && needsBootstrap)
     {
         int64_t nBootstrapStart = GetTimeMillis();
         fs::path dataPath = GetDataDir();
@@ -1348,9 +1351,20 @@ bool AppInit2()
         }
 
         // Never consume a server-directed file list. If the authenticated
-        // snapshot is unavailable, normal peer-to-peer sync is the safe fallback.
+        // snapshot is unavailable, fall back to the chain-ordered block file
+        // published on the same host (verified against its SHA256 sidecar);
+        // the chain database is then rebuilt from it via the reindex path.
         if (!success) {
-            printf("Bootstrap: no trusted compiled-hash snapshot available; syncing from peers.\n");
+            uiInterface.InitMessage(_("Downloading block file (blk0001.dat)..."));
+            printf("Bootstrap: trying block file from %s (blk0001.dat)...\n", host.c_str());
+            std::string blkError;
+            if (Bootstrap::DownloadBlockFile(host, dataPath, progressFn, blkError)) {
+                printf("\nBootstrap: block file downloaded — chain database will be rebuilt from it.\n");
+                success = true;
+            } else {
+                printf("\nBootstrap: block file unavailable: %s\n", blkError.c_str());
+                printf("Bootstrap: no trusted compiled-hash snapshot available; syncing from peers.\n");
+            }
         }
 
         StartupPerfLog("bootstrap_download", GetTimeMillis() - nBootstrapStart,
@@ -1499,7 +1513,9 @@ bool AppInit2()
     // supply, tx index, and UTXO set from scratch. Backend-agnostic via
     // WipeChainDataDir(), which resolves the directory per the configured
     // -chaindb backend.
-    const bool fReindex = GetBoolArg("-reindex", false);
+    // A freshly downloaded bootstrap block file (DownloadBlockFile) has no
+    // chain database yet; rebuild it from blk0001.dat exactly like -reindex.
+    const bool fReindex = GetBoolArg("-reindex", false) || Bootstrap::BlockFileImportPending();
     fs::path reindexMarker = GetDataDir() / "REINDEX_INCOMPLETE";
 
     // Validate the immutable source before removing any derived state. A marker

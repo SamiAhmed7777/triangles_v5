@@ -436,7 +436,7 @@ bool IntroDialog::pickDataDirectory()
             lastLocalLoadError = localErr;
         }
 
-        QProgressDialog progress("Downloading blockchain snapshot...", "Cancel",
+        QProgressDialog progress("Downloading blockchain...", "Cancel",
                                  0, 100, 0);
         progress.setWindowTitle("Cryptographic Triangles Classic - Bootstrap");
         progress.setWindowModality(Qt::ApplicationModal);
@@ -448,12 +448,12 @@ bool IntroDialog::pickDataDirectory()
                 int pct = (int)((bytesDownloaded * 100) / totalBytes);
                 progress.setValue(pct);
                 progress.setLabelText(
-                    QString("Downloading blockchain snapshot... %1 MB / %2 MB")
+                    QString("Downloading blockchain... %1 MB / %2 MB")
                     .arg(bytesDownloaded / (1024*1024))
                     .arg(totalBytes / (1024*1024)));
             } else {
                 progress.setLabelText(
-                    QString("Downloading blockchain snapshot... %1 MB")
+                    QString("Downloading blockchain... %1 MB")
                     .arg(bytesDownloaded / (1024*1024)));
             }
             QApplication::processEvents();
@@ -476,7 +476,19 @@ bool IntroDialog::pickDataDirectory()
         std::string utxoError;
         bool success = Bootstrap::DownloadUtxoSnapshot(host, dataDirPath, progressFn, utxoError);
         if (!success) {
-            strError = utxoError;
+            // The UTXO snapshot manifest is missing or does not match a hash
+            // compiled into this release. Fall back to the chain-ordered block
+            // file (blk0001.dat) served by the same host, verified against its
+            // SHA256 sidecar; startup then rebuilds the chain database from it
+            // through the reindex path.
+            progress.setLabelText("Downloading blockchain file (blk0001.dat)...");
+            progress.setValue(0);
+            std::string blkError;
+            success = Bootstrap::DownloadBlockFile(host, dataDirPath, progressFn, blkError);
+            if (!success) {
+                strError = blkError.empty() ? utxoError
+                    : (utxoError + " / block file: " + blkError);
+            }
         }
         if (!success) {
             // The TLS-detection strings are matched against the standard error
