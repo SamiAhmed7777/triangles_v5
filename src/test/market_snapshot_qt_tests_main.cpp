@@ -48,6 +48,23 @@ int main()
     invalid = json;
     invalid.replace("\"reference\"", "\"verified\"");
     CHECK(!parseSnapshot(invalid, "mainnet", now, parsed));
+
+    // The same raw bytes must not be interpreted differently by the Qt
+    // importer and the Rust wallet's integer/duplicate-field checks.
+    for (const auto* token : {"1800000000.0", "1.8e9", "1800000000.00000001"}) {
+        invalid = json;
+        invalid.replace("1800000000", token);
+        CHECK(!parseSnapshot(invalid, "mainnet", now, parsed));
+    }
+    invalid = json;
+    invalid.replace("\"tradeCount\":2", "\"tradeCount\":3,\"tradeCount\":2");
+    CHECK(!parseSnapshot(invalid, "mainnet", now, parsed));
+    invalid = json;
+    invalid.replace("\"asOf\":1800000000", "\"asOf\":1,\"as\\u004ff\":1800000000");
+    CHECK(!parseSnapshot(invalid, "mainnet", now, parsed));
+    invalid = json;
+    invalid.append(QByteArray("\0junk", 5));
+    CHECK(!parseSnapshot(invalid, "mainnet", now, parsed));
     CHECK(parsed.quotes.at("BTC").price == "0.00000001");
     std::cout << "Market snapshot Qt import validation passed\n";
 }

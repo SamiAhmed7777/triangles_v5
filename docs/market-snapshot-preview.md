@@ -28,7 +28,9 @@ active mainnet/testnet setting. An import cannot silently retain the
 previous price after failing. Cancelling the picker retains the prior input.
 
 A snapshot's timestamp is integral Unix seconds, with a 60-second
-future tolerance. Values older than 3600 seconds are marked STALE within
+future tolerance. In raw JSON, timestamps and trade counts must use
+unsigned integer tokens (no decimal or exponent notation); duplicate
+property names are rejected, including equivalent escaped names. Values older than 3600 seconds are marked STALE within
 the 15-second display refresh interval. Reference quotes have zero
 reported trades; reported settlement quotes have 1–1,000,000 claimed trades.
 Neither source label implies independent chain validation. A snapshot's
