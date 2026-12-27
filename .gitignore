@@ -64,6 +64,8 @@ temp/
 # because of the blanket *.json rule above.
 !src/test/ens-vectors.json
 !src/test/walletaddr-interop-vectors.json
+!test/vectors/double_spend_2206873.json
+!test/vectors/fork_boundary_17650_17692.json
 tmp/
 testnet-sync/
 

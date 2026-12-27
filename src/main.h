@@ -102,6 +102,7 @@ extern uint256 hashBestChain;
 extern CBlockIndex* pindexBest;
 extern CBlockIndex* pindexLastHardenedCheckpoint;  // last compiled hardened checkpoint in our local index (set at startup only; never advanced at runtime)
 extern int nAssumeValidThreshold;      // highest height covered by assumeValid fast path
+extern bool fStrictAuditMode;          // #493: opt-in strict audit; disables every trust fast-path (default off)
 extern unsigned int nTransactionsUpdated;
 extern uint64_t nLastBlockTx;
 extern uint64_t nLastBlockSize;
@@ -181,6 +182,28 @@ bool IsStakingSafe(const CWallet* pwallet, const std::vector<CNode*>& vNodesSnap
 // such as a stale tip; stale-tip IBD must not disable live PoS checks.
 [[nodiscard]] bool IsConsensusAssumeValidHeight(int nHeight);
 [[nodiscard]] bool IsBlockSignatureRequiredAtHeight(int nHeight);
+// #493 strict-audit import accounting (LoadExternalBlockFile). Legitimate
+// duplicates and accepted side-branch blocks are separated from orphan
+// records (missing ancestor) and invalid active history; framing errors and
+// partial (non-EOF) exits are tracked so a strict run can fail closed.
+struct ImportAuditCounts
+{
+    unsigned int records = 0;
+    unsigned int loaded = 0;              // ProcessBlock accepted (any branch)
+    unsigned int bestChainExtensions = 0; // accepted and advanced the best chain
+    unsigned int sideBranches = 0;        // accepted but did not extend best chain
+    unsigned int duplicates = 0;          // already indexed (legitimate resume)
+    unsigned int orphans = 0;             // parent not indexed (missing-ancestor gap)
+    unsigned int rejected = 0;            // ProcessBlock refused (invalid)
+    unsigned int framingErrors = 0;       // implausible record size / bad framing
+    unsigned int trailingNonZero = 0;     // non-zero bytes after last complete record
+    bool reachedEOF = false;
+    bool deserializeError = false;
+    bool interrupted = false;
+};
+enum class ImportRecordClass { Duplicate, Orphan, Process };
+[[nodiscard]] ImportRecordClass ClassifyImportRecord(bool fKnownHash, bool fKnownParent, bool fIsGenesis);
+[[nodiscard]] bool StrictAuditImportFailsClosed(const ImportAuditCounts& counts);
 std::string GetWarnings(std::string strFor);
 bool GetTransaction(const uint256 &hash, CTransaction &tx, uint256 &hashBlock);
 uint256 WantedByOrphan(const CBlock* pblockOrphan);

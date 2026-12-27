@@ -384,6 +384,75 @@ BOOST_AUTO_TEST_CASE(pos_block_signature_is_required_above_hardened_checkpoint)
     nAssumeValidThreshold = oldAssumeValid;
 }
 
+// #493: strict audit mode disables every trust fast-path. This is the gate
+// proof for a fresh independent verification: no assume-valid height exists
+// and the block signature is required at every height — including heights
+// the default mode exempts via the compiled checkpoint pin.
+BOOST_AUTO_TEST_CASE(strict_audit_mode_disables_all_trust_fast_paths)
+{
+    const bool savedStrict = fStrictAuditMode;
+    const int oldAssumeValid = nAssumeValidThreshold;
+    nAssumeValidThreshold = 0;
+
+    const int checkpointHeight = Checkpoints::GetTotalBlocksEstimate();
+
+    // Default (flag OFF): historical behavior is unchanged — the compiled pin
+    // grants assume-valid coverage up to checkpointHeight and exempts the
+    // block signature at/below it. That is the trust surface #493 removes
+    // for fresh independent verification.
+    fStrictAuditMode = false;
+    BOOST_CHECK(IsConsensusAssumeValidHeight(checkpointHeight));
+    BOOST_CHECK(!IsBlockSignatureRequiredAtHeight(checkpointHeight));
+
+    // Strict audit (flag ON): every fast-path off at every height — below,
+    // at and above the compiled pin, including the 2022 archive range.
+    fStrictAuditMode = true;
+    BOOST_CHECK(!IsConsensusAssumeValidHeight(0));
+    BOOST_CHECK(!IsConsensusAssumeValidHeight(checkpointHeight));
+    BOOST_CHECK(!IsConsensusAssumeValidHeight(checkpointHeight + 1000));
+    BOOST_CHECK(!IsConsensusAssumeValidHeight(2172037));
+    BOOST_CHECK(IsBlockSignatureRequiredAtHeight(0));
+    BOOST_CHECK(IsBlockSignatureRequiredAtHeight(checkpointHeight));
+    BOOST_CHECK(IsBlockSignatureRequiredAtHeight(checkpointHeight + 1000));
+
+    fStrictAuditMode = savedStrict;
+    nAssumeValidThreshold = oldAssumeValid;
+}
+
+// #493 round-4: hardened-checkpoint lock-in is a consensus REJECTION rule,
+// not a trust fast-path: Checkpoints::CheckHardened never skips verification
+// — at a compile-time checkpoint height the block hash must match (a
+// divergence is DoS-rejected in AcceptBlock), and at any other height it
+// passes through. Strict audit therefore keeps it active in BOTH modes: the
+// audit enforces the production consensus rules, not weaker ones. The
+// "fast paths disabled" claim covers the assume-valid/checkpoint EXEMPTION
+// skips (IsConsensusAssumeValidHeight / IsBlockSignatureRequiredAtHeight /
+// the PoS-kernel skip), which strict mode does disable (tested above).
+BOOST_AUTO_TEST_CASE(hardened_checkpoint_lockin_is_mode_independent_consensus)
+{
+    const bool savedStrict = fStrictAuditMode;
+
+    // 17650 is a compile-time checkpoint; its hash is the same one the
+    // fork-boundary fixture pins (cross-verification between the two).
+    const uint256 checkpointHash17650("0x224940e1f986a202209b8e762728d1452ab45870c308abf84905674acf326a47");
+    const uint256 divergentHash("0x0000000000000000000000000000000000000000000000000000000000000001");
+    const int pinHeight = Checkpoints::GetTotalBlocksEstimate(); // map max key
+
+    for (int mode = 0; mode < 2; ++mode)
+    {
+        fStrictAuditMode = (mode == 1);
+        // Checkpoint height: lock-in satisfied -> pass; divergence -> reject.
+        BOOST_CHECK(Checkpoints::CheckHardened(17650, checkpointHash17650));
+        BOOST_CHECK(!Checkpoints::CheckHardened(17650, divergentHash));
+        // Above the compiled pin: no checkpoint entry exists -> pass for any
+        // hash (nothing to lock in; full verification handles those heights).
+        BOOST_CHECK(Checkpoints::CheckHardened(pinHeight + 1, divergentHash));
+        BOOST_CHECK(Checkpoints::CheckHardened(2206873, divergentHash));
+    }
+
+    fStrictAuditMode = savedStrict;
+}
+
 // ─── Orphan block cap (P1 — DoS) ──────────────────────────────────────────
 // The cap on stored orphan blocks prevents an attacker from filling
 // memory with garbage. If too low, legitimate orphans are dropped. If

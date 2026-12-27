@@ -745,6 +745,7 @@ std::string HelpMessage()
         "  -checkblocks=<n>       " + _("How many blocks to check at startup (default: 2500, 0 = all)") + "\n" +
         "  -checklevel=<n>        " + _("How thorough the block verification is (0-6, default: 1)") + "\n" +
         "  -loadblock=<file>      " + _("Imports blocks from external blk000?.dat file") + "\n" +
+        "  -strictaudit           " + _("Strict audit mode (opt-in, default off): disable assume-valid/checkpoint fast-path skips (hardened-checkpoint lock-ins remain enforced), fully verify every block; import fails closed") + "\n" +
         "  -reindex              " + _("Rebuild the derived chain database from the existing blk0001.dat without modifying the raw block file") + "\n" +
         "  -rebuildutxo          " + _("Rebuild UTXO set from full block chain (slow, for recovery)") + "\n" +
 
@@ -796,6 +797,21 @@ bool InitSanityCheck(void)
 bool AppInit2()
 {
     const int64_t nAppInitStart = GetTimeMillis();
+    // #493: strict audit mode — opt-in (default off). Disables every trust
+    // fast-path SKIP (assume-valid/checkpoint exemption, block-signature
+    // exemption, PoS-kernel skip) so a fresh independent verification fully
+    // checks each block. Hardened-checkpoint lock-in assertions are consensus
+    // REJECTION rules — Checkpoints::CheckHardened never skips verification,
+    // it only rejects divergence at compile-time checkpoint heights — and
+    // remain enforced in strict mode: the audit enforces the production
+    // consensus rules, not weaker ones.
+    // Parsed before any chain work: covers reindex, -loadblock import and
+    // live sync alike. Rule math and default behavior are unchanged.
+    fStrictAuditMode = GetBoolArg("-strictaudit", false);
+    if (fStrictAuditMode)
+        printf("NOTICE: strict audit mode ON — assume-valid/checkpoint fast-path skips disabled "
+               "(hardened-checkpoint lock-ins remain enforced as consensus), "
+               "every block fully verified; import fails closed on any invalid record\n");
     // ********************************************************* Step 1: setup
 #ifdef _MSC_VER
     // Turn off Microsoft heap dump noise
@@ -2149,14 +2165,24 @@ bool AppInit2()
     {
         uiInterface.InitMessage(_("Importing blockchain data file."));
 
+        bool fImportOK = true;
         for (string strFile : mapMultiArgs["-loadblock"])
         {
             int64_t nLoadBlockStart = GetTimeMillis();
             FILE *file = fopen(strFile.c_str(), "rb");
-            if (file)
-                LoadExternalBlockFile(file);
+            if (file) {
+                if (!LoadExternalBlockFile(file))
+                    fImportOK = false;
+            } else {
+                printf("ERROR: -loadblock: cannot open %s\n", strFile.c_str());
+                fImportOK = false;
+            }
             StartupPerfLog("loadblock_import", GetTimeMillis() - nLoadBlockStart, strprintf("file=%s", strFile.c_str()));
         }
+        // #493: under strict audit a failed/partial import exits non-zero
+        // (fail closed). Default behavior is unchanged (exit 0).
+        if (fStrictAuditMode && !fImportOK)
+            exit(1);
         exit(0);
     }
 

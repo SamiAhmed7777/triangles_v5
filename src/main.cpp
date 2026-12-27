@@ -57,13 +57,14 @@ static CBigNum bnProofOfStakeLimit(~uint256(0) >> 8);
 static CBigNum bnProofOfWorkLimitTestNet(~uint256(0) >> 8);
 static CBigNum bnProofOfStakeLimitTestNet(~uint256(0) >> 8);
 
-unsigned int nTargetSpacing = 60 * 2; // 2 minutes
-unsigned int nStakeMinAge = 60 * 60 * 1;   // 1 hour
-unsigned int nStakeMaxAge = 60 * 60 * 12;  //12 hours
-unsigned int nModifierInterval = 5 * 60 ; //  .5 time to elapse before new modifier is computed
+#include "generated_consensus_params.h"
+unsigned int nTargetSpacing = TRIConsensusParams::mainnet::TARGET_SPACING;
+unsigned int nStakeMinAge = TRIConsensusParams::mainnet::STAKE_MIN_AGE;
+unsigned int nStakeMaxAge = TRIConsensusParams::mainnet::STAKE_MAX_AGE;
+unsigned int nModifierInterval = TRIConsensusParams::mainnet::MODIFIER_INTERVAL;
 
 int64_t nChainStartTime = 1405500418;
-int nCoinbaseMaturity = 7; //overall maturity: currently 7 blocks, maybe subject to increase
+int nCoinbaseMaturity = TRIConsensusParams::mainnet::COINBASE_MATURITY;
 
 CBlockIndex* pindexGenesisBlock = nullptr;
 int nBestHeight = -1;
@@ -85,6 +86,12 @@ CBlockIndex* pindexLastHardenedCheckpoint = nullptr;  // last compiled hardened 
 // ASSUME_VALID_BUFFER blocks BEHIND the tip after each successful SetBestChain.
 // Persisted via wallet DB so a restart doesn't re-validate 2.2M blocks.
 int nAssumeValidThreshold = 0;
+// #493 strict audit mode (opt-in via -strictaudit=1, default OFF): disables
+// every trust optimization — checkpoint/rolling assume-valid fast paths,
+// height-gated block-signature exemption, and the PoS kernel skip — so a
+// fresh independent verification fully checks every block. Rule math and
+// historical era predicates are untouched; default behavior is unchanged.
+bool fStrictAuditMode = false;
 bool fAddressIndex = false;
 int64_t nTimeBestReceived = 0;
 
@@ -1601,7 +1608,7 @@ int64_t GetProofOfStakeReward(int64_t nCoinAge, int64_t nFees)
     return nSubsidy + nFees;
 }
 
-static const int64_t nTargetTimespan = 60 * 30; // 30 mins
+static const int64_t nTargetTimespan = TRIConsensusParams::mainnet::TARGET_TIMESPAN;
 
 //
 // maximum nBits value could possible be required nTime after
@@ -1848,12 +1855,16 @@ bool IsInitialBlockDownload()
 
 bool IsConsensusAssumeValidHeight(int nHeight)
 {
+    if (fStrictAuditMode)
+        return false; // #493: strict audit never trusts history
     return (nHeight <= Checkpoints::GetTotalBlocksEstimate())
         || (nHeight <= nAssumeValidThreshold);
 }
 
 bool IsBlockSignatureRequiredAtHeight(int nHeight)
 {
+    if (fStrictAuditMode)
+        return true; // #493: strict audit requires the block signature at every height
     return nHeight > Checkpoints::GetTotalBlocksEstimate();
 }
 
@@ -2065,7 +2076,12 @@ bool CTransaction::ConnectInputs(CTxDBBase& txdb, const MapPrevTx& inputs,
             // Skip ECDSA signature verification when connecting blocks (fBlock=true)
             // before the last blockchain checkpoint. This is safe because block merkle hashes are
             // still computed and checked, and any change will be caught at the next checkpoint.
-            if (!(fBlock && (nBestHeight < Checkpoints::GetTotalBlocksEstimate())))
+            // #493 round 6: strict audit forces script/signature verification
+            // even below the compiled pin — the checkpoint-based re-verification
+            // skip is a trust fast-path, and strict mode disables it. Default
+            // mode: identical behavior (fStrictAuditMode=false reduces this
+            // gate to its original form).
+            if (!(fBlock && (nBestHeight < Checkpoints::GetTotalBlocksEstimate()) && !fStrictAuditMode))
             {
                 // Check signature cache: skip re-verification for scripts already
                 // validated during mempool acceptance or prior block connections.
@@ -3979,11 +3995,11 @@ bool LoadBlockIndex(bool fAllowNew)
 
         bnProofOfStakeLimit = bnProofOfStakeLimitTestNet; // 0x00000fff PoS base target is fixed in testnet
         bnProofOfWorkLimit = bnProofOfWorkLimitTestNet; // 0x0000ffff PoW base target is fixed in testnet
-        nStakeMinAge = 10 * 60; // test net min age is 10 min
-        nStakeMaxAge = 30 * 60; // test net min age is 30 min
-        nModifierInterval = 60; // test modifier interval is 1 minutes
-        nCoinbaseMaturity = 10; // test maturity is 10 blocks
-        nTargetSpacing = 1 * 60; // test block spacing is 1 minutes
+        nStakeMinAge = TRIConsensusParams::testnet::STAKE_MIN_AGE;
+        nStakeMaxAge = TRIConsensusParams::testnet::STAKE_MAX_AGE;
+        nModifierInterval = TRIConsensusParams::testnet::MODIFIER_INTERVAL;
+        nCoinbaseMaturity = TRIConsensusParams::testnet::COINBASE_MATURITY;
+        nTargetSpacing = TRIConsensusParams::testnet::TARGET_SPACING;
     }
 
     //
@@ -4165,6 +4181,41 @@ void PrintBlockTree()
     }
 }
 
+// #493: import record classification (pure; unit-tested).
+//   known hash          -> legitimate duplicate (resume) — never invalid
+//   unknown parent      -> orphan record (missing-ancestor gap)
+//   genesis (prev == 0) -> process (root record)
+//   otherwise           -> process against the indexed parent
+ImportRecordClass ClassifyImportRecord(bool fKnownHash, bool fKnownParent, bool fIsGenesis)
+{
+    if (fKnownHash)
+        return ImportRecordClass::Duplicate;
+    if (!fIsGenesis && !fKnownParent)
+        return ImportRecordClass::Orphan;
+    return ImportRecordClass::Process;
+}
+
+// #493: strict-audit fail-closed decision for LoadExternalBlockFile.
+// Duplicates (resume) and accepted side-branch blocks are legitimate;
+// framing errors, trailing non-zero bytes, orphan records (missing ancestor),
+// refused blocks, deserialization errors and partial (non-EOF/interrupted)
+// runs are not a successful independent validation.
+bool StrictAuditImportFailsClosed(const ImportAuditCounts& c)
+{
+    if (c.deserializeError || c.interrupted || !c.reachedEOF)
+        return true;   // partial import is not success
+    if (c.framingErrors || c.trailingNonZero || c.rejected || c.orphans)
+        return true;   // bad framing or non-valid active history
+    if (c.records == 0)
+        return true;   // empty import validated nothing
+    // A duplicate-only import (loaded==0, every record a legitimate duplicate)
+    // is a resumed import, not invalid active history: #497 requires
+    // legitimate duplicates to be separated from failures, so it must NOT
+    // fail closed here. Any run holding no duplicates and validating nothing
+    // new is unreachable: records>0 partitions into the classes counted above.
+    return false;
+}
+
 bool LoadExternalBlockFile(FILE* fileIn)
 {
     int64_t nStart = GetTimeMillis();
@@ -4177,6 +4228,17 @@ bool LoadExternalBlockFile(FILE* fileIn)
 
     int nLoaded = 0;
     int64_t nLastProgressReport = 0;
+    // #493 import accounting: legitimate duplicates, orphan records, accepted
+    // side-branch blocks and invalid active history are counted separately;
+    // framing/deserialization errors and partial (non-EOF) exits are made
+    // visible. Under strict audit the run fails closed on any of them.
+    ImportAuditCounts counts;
+    unsigned int nFirstFramingOffset = 0;
+    unsigned int nLastRecordEnd = 0;
+    uint256 firstRejectedHash;
+    uint256 firstOrphanHash;
+    bool fStrictFail = false;
+    bool fReachedEOF = false;
     {
         LOCK(cs_main);
         try {
@@ -4207,7 +4269,10 @@ bool LoadExternalBlockFile(FILE* fileIn)
                         nPos += sizeof(pchData) - sizeof(pchMessageStart) + 1;
                 } while(!fRequestShutdown);
                 if (nPos == (unsigned int)-1)
+                {
+                    fReachedEOF = true; // #493: clean EOF marker for strict audit
                     break;
+                }
                 fseek(blkdat, nPos, SEEK_SET);
                 unsigned int nSize;
                 blkdat >> nSize;
@@ -4215,17 +4280,77 @@ bool LoadExternalBlockFile(FILE* fileIn)
                 {
                     CBlock block;
                     blkdat >> block;
+                    counts.records++;
 
                     // Quick check: skip blocks we already have in the index.
                     // This avoids full ProcessBlock overhead during resumed imports.
                     uint256 hash = block.GetHash();
                     if (mapBlockIndex.count(hash))
                     {
-                        // Already indexed - skip silently
+                        // Legitimate duplicate: already indexed — count, skip.
+                        // (Original default behavior is a silent skip; the
+                        // count feeds the strict-audit report only.)
+                        counts.duplicates++;
                     }
-                    else if (ProcessBlock(nullptr,&block))
-                        nLoaded++;
+                    else
+                    {
+                        // #493: classify the record for the strict-audit
+                        // report. An unknown-parent record is an ORPHAN: in
+                        // strict audit it is a missing-ancestor gap that must
+                        // never be pooled (fail closed below); in DEFAULT mode
+                        // the historical flow is preserved exactly — the
+                        // record goes to ProcessBlock, which orphan-pools it.
+                        const ImportRecordClass cls = ClassifyImportRecord(
+                            false,
+                            mapBlockIndex.count(block.hashPrevBlock) > 0,
+                            block.hashPrevBlock == 0);
+                        if (cls == ImportRecordClass::Orphan && fStrictAuditMode)
+                        {
+                            counts.orphans++;
+                            if (firstOrphanHash == 0)
+                                firstOrphanHash = hash;
+                            fStrictFail = true;
+                            break;
+                        }
+                        const uint256 hashTipBefore = hashBestChain;
+                        if (ProcessBlock(nullptr,&block))
+                        {
+                            counts.loaded++;
+                            nLoaded++;
+                            if (hashBestChain != hashTipBefore)
+                                counts.bestChainExtensions++;
+                            else
+                                counts.sideBranches++; // accepted side-branch block
+                        }
+                        else
+                        {
+                            // Invalid active history: ProcessBlock refused the block.
+                            counts.rejected++;
+                            if (firstRejectedHash == 0)
+                                firstRejectedHash = hash;
+                            if (fStrictAuditMode)
+                            {
+                                fStrictFail = true;
+                                break;
+                            }
+                        }
+                    }
                     nPos += 4 + nSize;
+                    nLastRecordEnd = nPos;
+                }
+                else
+                {
+                    // #493 framing error: missing/implausible record size.
+                    // Count it; strict audit fails closed at the first one,
+                    // default mode keeps the historical resync-for-magic flow.
+                    counts.framingErrors++;
+                    if (nFirstFramingOffset == 0)
+                        nFirstFramingOffset = nPos;
+                    if (fStrictAuditMode)
+                    {
+                        fStrictFail = true;
+                        break;
+                    }
                 }
 
                 // Report progress every 1000 blocks
@@ -4246,9 +4371,47 @@ bool LoadExternalBlockFile(FILE* fileIn)
         catch (std::exception &e) {
             printf("%s() : Deserialize or I/O error caught during load\n",
                    __PRETTY_FUNCTION__);
+            counts.deserializeError = true; // #493: visible + fails closed in strict audit
         }
     }
+    // #493 trailing-framing check: non-zero bytes after the last complete
+    // record are unparsed data. All-zero padding is tolerated (preallocated
+    // block files). Read-only seek on the same open handle.
+    if (nFileSize > (int64_t)nLastRecordEnd)
+    {
+        if (fseek(fileIn, (long)nLastRecordEnd, SEEK_SET) == 0)
+        {
+            unsigned char buf[4096];
+            size_t nRead = 0;
+            unsigned long long nNonZero = 0;
+            while ((nRead = fread(buf, 1, sizeof(buf), fileIn)) > 0)
+                for (size_t i = 0; i < nRead; ++i)
+                    if (buf[i] != 0)
+                        ++nNonZero;
+            counts.trailingNonZero = (nNonZero > 0xffffffffULL) ? 0xffffffffU : (unsigned int)nNonZero;
+        }
+    }
+    counts.reachedEOF = fReachedEOF;
+    counts.interrupted = fRequestShutdown;
+    if (fStrictAuditMode)
+    {
+        printf("STRICT-AUDIT import result: records=%u loaded=%u best_extensions=%u side_branches=%u "
+               "duplicates=%u orphans=%u rejected_invalid=%u framing_errors=%u first_framing_offset=%u "
+               "trailing_nonzero=%u reached_eof=%d deserialize_error=%d interrupted=%d%s%s%s%s\n",
+               counts.records, counts.loaded, counts.bestChainExtensions, counts.sideBranches,
+               counts.duplicates, counts.orphans, counts.rejected, counts.framingErrors,
+               nFirstFramingOffset, counts.trailingNonZero, (int)counts.reachedEOF,
+               (int)counts.deserializeError, (int)counts.interrupted,
+               firstRejectedHash == 0 ? "" : " first_rejected=",
+               firstRejectedHash == 0 ? "" : firstRejectedHash.ToString().c_str(),
+               firstOrphanHash == 0 ? "" : " first_orphan=",
+               firstOrphanHash == 0 ? "" : firstOrphanHash.ToString().c_str());
+        if (fStrictFail || StrictAuditImportFailsClosed(counts))
+            return false; // fail closed: partial/invalid import is not success
+    }
     printf("Loaded %i blocks from external file in %" PRId64 "ms\n", nLoaded, GetTimeMillis() - nStart);
+    if (fStrictAuditMode)
+        return true; // clean strict run: no invalid active history found (a duplicate-only resume is legitimate); default behavior below is unchanged
     return nLoaded > 0;
 }
 
@@ -4274,11 +4437,11 @@ bool FastImportBlockFile()
         pchMessageStart[3] = 0x13;
         bnProofOfStakeLimit = bnProofOfStakeLimitTestNet;
         bnProofOfWorkLimit = bnProofOfWorkLimitTestNet;
-        nStakeMinAge = 10 * 60;
-        nStakeMaxAge = 30 * 60;
-        nModifierInterval = 60;
-        nCoinbaseMaturity = 10;
-        nTargetSpacing = 60;
+        nStakeMinAge = TRIConsensusParams::testnet::STAKE_MIN_AGE;
+        nStakeMaxAge = TRIConsensusParams::testnet::STAKE_MAX_AGE;
+        nModifierInterval = TRIConsensusParams::testnet::MODIFIER_INTERVAL;
+        nCoinbaseMaturity = TRIConsensusParams::testnet::COINBASE_MATURITY;
+        nTargetSpacing = TRIConsensusParams::testnet::TARGET_SPACING;
     }
 
     printf("FastImportBlockFile: starting from %s\n", blkPath.string().c_str());
@@ -4413,7 +4576,7 @@ bool FastImportBlockFile()
                 return error("FastImportBlockFile: block failed context-free validation at file offset %u",
                              nPos);
             }
-            if (block.IsProofOfStake() && pindexBest->nHeight > Checkpoints::GetLastCheckpointHeight() &&
+            if (block.IsProofOfStake() && (fStrictAuditMode || pindexBest->nHeight > Checkpoints::GetLastCheckpointHeight()) &&
                 !block.CheckBlockSignature())
             {
                 txdb.TxnAbort();
@@ -4493,7 +4656,7 @@ bool FastImportBlockFile()
                 return error("FastImportBlockFile: hardened checkpoint mismatch at height %d",
                              badHeight);
             }
-            if (pindexNew->nHeight > Checkpoints::GetLastCheckpointHeight() &&
+            if ((fStrictAuditMode || pindexNew->nHeight > Checkpoints::GetLastCheckpointHeight()) &&
                 !block.CheckBlockSignature())
             {
                 const int badHeight = pindexNew->nHeight;
