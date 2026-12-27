@@ -2179,6 +2179,25 @@ bool AppInit2()
             }
             StartupPerfLog("loadblock_import", GetTimeMillis() - nLoadBlockStart, strprintf("file=%s", strFile.c_str()));
         }
+        // #493 follow-up: join the parallel script-check worker threads before
+        // the one-shot exit. exit() runs static destructors; destroying a
+        // joinable std::thread (global pScriptCheckThreads) calls
+        // std::terminate -> "terminate called without an active exception" +
+        // SIGABRT (proven by gdb backtrace: ~unique_ptr in __run_exit_handlers
+        // after AppInit2's exit). Shutdown() -- the only place these threads
+        // are joined -- is not reachable from this path, so join here using
+        // the same sequence as Shutdown() (init.cpp:418-428).
+        if (pScriptCheckQueue)
+        {
+            pScriptCheckQueue->Quit();
+            if (pScriptCheckThreads)
+            {
+                for (std::thread& t : *pScriptCheckThreads)
+                    if (t.joinable()) t.join();
+                pScriptCheckThreads.reset();
+            }
+            pScriptCheckQueue.reset();
+        }
         // #493: under strict audit a failed/partial import exits non-zero
         // (fail closed). Default behavior is unchanged (exit 0).
         if (fStrictAuditMode && !fImportOK)
