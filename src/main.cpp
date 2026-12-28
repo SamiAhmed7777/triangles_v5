@@ -3644,6 +3644,35 @@ bool CBlockIndex::IsSuperMajority(int minVersion, const CBlockIndex* pstart, uns
     return (nFound >= nRequired);
 }
 
+// Duplicate-stake flood guard.
+//
+// The guard exists to bound a PEER flooding us with blocks that reuse one
+// stake proof, so it applies only to peer-sourced blocks.
+//
+// Historical forks legitimately contain two competing blocks that reuse one
+// stake proof: the preserved 2022 archive holds two records at height 735658
+// that both claim (COutPoint(4b4830a5f0, 1), 1498885468), and the chain the
+// archive continues on is built on the SECOND record. Rejecting it makes
+// chain selection depend on arrival order and strands the node on a branch
+// the network never had. The fast -loadblock importer (FastImportBlockFile)
+// already indexes such duplicates, so the slow importer was the only path
+// enforcing the guard — that inconsistency is what this predicate removes.
+//
+// Local sources (-loadblock archive import, self-generated blocks) have no
+// flood vector. Every consensus check (CheckBlock, AcceptBlock, ConnectBlock,
+// stake kernel, block signature) still runs for them.
+bool DuplicateStakeGuardRejects(bool fIsProofOfStake, bool fFromPeer,
+                                bool fIgnoreDupStake, bool fStakeAlreadySeen,
+                                bool fHasOrphanChild)
+{
+    if (!fIsProofOfStake)   return false;
+    if (!fFromPeer)         return false;
+    if (fIgnoreDupStake)    return false;
+    if (!fStakeAlreadySeen) return false;
+    if (fHasOrphanChild)    return false;
+    return true;
+}
+
 bool ProcessBlock(CNode* pfrom, CBlock* pblock)
 {
     // Peer attribution for rejection diagnostics. Every rejection path below
@@ -3662,9 +3691,13 @@ bool ProcessBlock(CNode* pfrom, CBlock* pblock)
         return error("ProcessBlock() : already have block (orphan) %s", hash.ToString().substr(0,20).c_str());
 
     // triangles: check proof-of-stake
-    // Limited duplicity on stake: prevents block flood attack
-    // Duplicate stake allowed only when there is orphan child block
-    if (pblock->IsProofOfStake() && !GetBoolArg("-ignoredupstake", false) && setStakeSeen.count(pblock->GetProofOfStake()) && !mapOrphanBlocksByPrev.count(hash))
+    // Limited duplicity on stake: prevents block flood attack.
+    // Peer-sourced only — see DuplicateStakeGuardRejects() for why local
+    // import must be able to resolve a historical fork that reuses a stake.
+    if (DuplicateStakeGuardRejects(pblock->IsProofOfStake(), pfrom != nullptr,
+                                   GetBoolArg("-ignoredupstake", false),
+                                   setStakeSeen.count(pblock->GetProofOfStake()) != 0,
+                                   mapOrphanBlocksByPrev.count(hash) != 0))
         return error("ProcessBlock() : duplicate proof-of-stake (%s, %d) for block %s from %s", pblock->GetProofOfStake().first.ToString().c_str(), pblock->GetProofOfStake().second, hash.ToString().c_str(), strFrom.c_str());
 
     // Operational IBD state is never permission to skip a live proof-of-stake
@@ -3751,9 +3784,13 @@ bool ProcessBlock(CNode* pfrom, CBlock* pblock)
         // triangles: check proof-of-stake
         if (pblock2->IsProofOfStake())
         {
-            // Limited duplicity on stake: prevents block flood attack
-            // Duplicate stake allowed only when there is orphan child block
-            if (!GetBoolArg("-ignoredupstake", false) && setStakeSeenOrphan.count(pblock2->GetProofOfStake()) && !mapOrphanBlocksByPrev.count(hash))
+            // Limited duplicity on stake: prevents block flood attack.
+            // Duplicate stake allowed only when there is orphan child block.
+            // Peer-sourced only — see DuplicateStakeGuardRejects().
+            if (DuplicateStakeGuardRejects(pblock2->IsProofOfStake(), pfrom != nullptr,
+                                           GetBoolArg("-ignoredupstake", false),
+                                           setStakeSeenOrphan.count(pblock2->GetProofOfStake()) != 0,
+                                           mapOrphanBlocksByPrev.count(hash) != 0))
                 return error("ProcessBlock() : duplicate proof-of-stake (%s, %d) for orphan block %s from %s", pblock2->GetProofOfStake().first.ToString().c_str(), pblock2->GetProofOfStake().second, hash.ToString().c_str(), strFrom.c_str());
             else
                 setStakeSeenOrphan.insert(pblock2->GetProofOfStake());

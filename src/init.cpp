@@ -2198,6 +2198,65 @@ bool AppInit2()
             }
             pScriptCheckQueue.reset();
         }
+        // Same reasoning for the wallet: exit() runs static destructors, and
+        // the global pwalletMain unique_ptr would destroy the wallet while
+        // detached workers may still be touching it. Observed on a completed
+        // import: "double free or corruption (out)" inside CWallet::~CWallet
+        // during __run_exit_handlers, from this exit call (gdb backtrace).
+        // Shutdown() stops those workers and resets the wallet before its own
+        // exit; this one-shot path never reaches Shutdown(), so do the same
+        // steps here: signal the worker loops to end, stop the detached
+        // workers that can touch the wallet, then destroy the wallet
+        // explicitly instead of leaving it to a static destructor.
+        //
+        // One referent outlives the wallet object: the detached flush thread
+        // started at wallet.cpp:2591 with the address of strWalletFile. Its
+        // Berkeley branch would dereference that member after the reset, but
+        // the wallet factory rejects -walletdb=bdb (walletdb.cpp:637-638), so
+        // that branch is unreachable in this build. Shutdown() has the
+        // identical pattern, so this teardown neither introduces nor widens
+        // it; changing the flush thread's ownership is a separate change.
+        //
+        // StopPostIbdWork() waits without a timeout of its own and the post-IBD
+        // worker can be inside an indexed rescan that does not poll fShutdown,
+        // so mirror Shutdown()'s 30-second force-exit watchdog (init.cpp:359-375)
+        // before waiting: this one-shot exit must not be able to hang.
+        std::thread([]()
+        {
+#ifdef WIN32
+            Sleep(30000);
+            fprintf(stderr, "loadblock exit watchdog: 30s elapsed, force-exiting process\n");
+            fflush(stderr);
+            ExitProcess(1);
+#else
+            sleep(30);
+            fprintf(stderr, "loadblock exit watchdog: 30s elapsed, force-exiting process\n");
+            fflush(stderr);
+            _exit(1);
+#endif
+        }).detach();
+
+        fShutdown = true;
+        StopPostIbdWork();
+        SecureMsgShutdown();
+
+        // Tor and the embedded I2P router are started in Step 8.5, BEFORE this
+        // branch, so their threads are live here. Shutdown() stops them before
+        // its own exit (init.cpp:414-435); without the same sequence this
+        // exit() runs static destructors while those threads still touch Tor
+        // and I2P globals. The node itself is only started in Step 11, so
+        // StopNode() has nothing to wait for and returns immediately.
+        nTransactionsUpdated++;
+        StopNode();
+        StopEmbeddedI2P();
+        ShutdownTorV3();
+        StopEmbeddedTor();
+
+        if (pwalletMain)
+        {
+            UnregisterWallet(pwalletMain.get());
+            pwalletMain.reset();
+        }
         // #493: under strict audit a failed/partial import exits non-zero
         // (fail closed). Default behavior is unchanged (exit 0).
         if (fStrictAuditMode && !fImportOK)

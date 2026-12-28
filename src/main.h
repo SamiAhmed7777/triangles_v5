@@ -89,6 +89,18 @@ extern CScript COINBASE_FLAGS;
 extern CCriticalSection cs_main;
 extern std::map<uint256, CBlockIndex*> mapBlockIndex;
 extern std::set<std::pair<COutPoint, unsigned int> > setStakeSeen;
+
+// Duplicate-stake flood guard, as a pure predicate so it can be unit-tested
+// without a node context (src/test/dup_stake_guard_tests.cpp).
+//   fIsProofOfStake  — the candidate block is PoS
+//   fFromPeer        — the block arrived from a network peer (pfrom != NULL)
+//   fIgnoreDupStake  — -ignoredupstake was passed
+//   fStakeAlreadySeen— its (prevoutStake, nStakeTime) is already recorded
+//   fHasOrphanChild  — we hold an orphan whose parent is this block
+// Returns true when the guard rejects the block.
+bool DuplicateStakeGuardRejects(bool fIsProofOfStake, bool fFromPeer,
+                                bool fIgnoreDupStake, bool fStakeAlreadySeen,
+                                bool fHasOrphanChild);
 extern CBlockIndex* pindexGenesisBlock;
 extern unsigned int nStakeMinAge;
 extern unsigned int nNodeLifespan;
