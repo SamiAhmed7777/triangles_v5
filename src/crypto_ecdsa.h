@@ -17,19 +17,25 @@
  * quirks that OpenSSL's permissive ASN.1 reader once accepted — continue
  * to verify. Strict-DER-only parsing here would silently fork the chain.
  *
- * High-S signatures are accepted (libsecp256k1's verify behaviour by default).
- * No malleability check is applied; that is policy and lives elsewhere.
+ * The pinned libsecp256k1 verifier enforces low-S, so high-S signatures are
+ * rejected by default. `allow_high_s` normalizes S to its low-S equivalent
+ * before verification, restoring the original OpenSSL backend's acceptance of
+ * high-S DER. It is a cryptographic compatibility shim, NOT policy: script
+ * validation must apply IsCanonicalSignature() to the original DER bytes
+ * before calling this function (never normalize before policy).
  *
  * @param hash32      32-byte message hash to verify against.
  * @param sig         DER-encoded signature bytes.
  * @param sig_len     Length of `sig`.
  * @param pubkey      Serialized public key (33 bytes compressed or 65 uncompressed).
  * @param pubkey_len  33 or 65; any other length fails immediately.
+ * @param allow_high_s Normalize S before verify (restores original OpenSSL crypto).
  * @return true iff the signature is valid for (hash32, pubkey).
  */
 bool ECDSA_verify_secp256k1(const unsigned char hash32[32],
                             const unsigned char* sig, std::size_t sig_len,
-                            const unsigned char* pubkey, std::size_t pubkey_len);
+                            const unsigned char* pubkey, std::size_t pubkey_len,
+                            bool allow_high_s = false);
 
 /**
  * Sign `hash32` with `privkey32` and write a DER-encoded signature to `out`.

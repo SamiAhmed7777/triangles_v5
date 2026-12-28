@@ -16,7 +16,22 @@ using namespace std;
 #include "sync.h"
 #include "util.h"
 
-bool CheckSig(const vector<unsigned char>& vchSig, const vector<unsigned char>& vchPubKey, const CScript& scriptCode, const CTransaction& txTo, unsigned int nIn, int nHashType);
+bool CheckSig(const vector<unsigned char>& vchSig, const vector<unsigned char>& vchPubKey, const CScript& scriptCode, const CTransaction& txTo, unsigned int nIn, int nHashType, int nEraHeight=-1);
+
+int ResolveEraHeight(int nEraHeight)
+{
+    if (nEraHeight >= 0)
+        return nEraHeight;
+    if (pindexBest != nullptr)
+        return pindexBest->nHeight;
+    // Unknown context: fail closed to post-era strict policy.
+    return CRAPCHAIN_CUTOFF_BLOCK + 1;
+}
+
+bool EraAllowsHighS(int nEraHeight)
+{
+    return ResolveEraHeight(nEraHeight) <= CRAPCHAIN_CUTOFF_BLOCK;
+}
 
 static const valtype vchFalse(0);
 static const valtype vchZero(0);
@@ -265,7 +280,7 @@ static bool IsCanonicalPubKey(const valtype &vchPubKey) {
     return true;
 }
 
-static bool IsCanonicalSignature(const valtype &vchSig) {
+bool IsCanonicalSignature(const valtype &vchSig, int nEraHeight) {
     // See https://bitcointalk.org/index.php?topic=8392.msg127623#msg127623
     // A canonical signature exists of: <30> <total len> <02> <len R> <R> <02> <len S> <S> <hashtype>
     // Where R and S are not negative (their first byte has its highest bit not set), and not
@@ -316,20 +331,21 @@ static bool IsCanonicalSignature(const valtype &vchSig) {
     if (nLenS > 32)
     {
        // high signature S values generated prior to Pharao (version 4) are automatically accepted
-       if (pindexBest->nHeight > CRAPCHAIN_CUTOFF_BLOCK)
+       const int nEraHeightResolved = ResolveEraHeight(nEraHeight);
+       if (nEraHeightResolved > CRAPCHAIN_CUTOFF_BLOCK)
            return error("Non-canonical signature: S value is unnecessarily high");
        else
        {
 
            if (fDebug)
-                printf("IsCanonicalSignature(): pre-Pharao version signature S value accepted for block %d\n", pindexBest->nHeight);
+                printf("IsCanonicalSignature(): pre-Pharao version signature S value accepted for block %d\n", nEraHeightResolved);
        }
     }
     return true;
 }
 
 
-bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, const CTransaction& txTo, unsigned int nIn, int nHashType)
+bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, const CTransaction& txTo, unsigned int nIn, int nHashType, int nEraHeight)
 {
     CAutoBN_CTX pctx;
     CScript::const_iterator pc = script.begin();
@@ -1026,8 +1042,8 @@ bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, co
                     // Drop the signature, since there's no way for a signature to sign itself
                     scriptCode.FindAndDelete(CScript(vchSig));
 
-                    bool fSuccess = IsCanonicalSignature(vchSig) && IsCanonicalPubKey(vchPubKey) &&
-                        CheckSig(vchSig, vchPubKey, scriptCode, txTo, nIn, nHashType);
+                    bool fSuccess = IsCanonicalSignature(vchSig, nEraHeight) && IsCanonicalPubKey(vchPubKey) &&
+                        CheckSig(vchSig, vchPubKey, scriptCode, txTo, nIn, nHashType, nEraHeight);
 
                     popstack(stack);
                     popstack(stack);
@@ -1087,8 +1103,8 @@ bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, co
                         valtype& vchPubKey = stacktop(-ikey);
 
                         // Check signature
-                        bool fOk = IsCanonicalSignature(vchSig) && IsCanonicalPubKey(vchPubKey) &&
-                            CheckSig(vchSig, vchPubKey, scriptCode, txTo, nIn, nHashType);
+                        bool fOk = IsCanonicalSignature(vchSig, nEraHeight) && IsCanonicalPubKey(vchPubKey) &&
+                            CheckSig(vchSig, vchPubKey, scriptCode, txTo, nIn, nHashType, nEraHeight);
 
                         if (fOk)
                         {
@@ -1283,7 +1299,7 @@ public:
 };
 
 bool CheckSig(const vector<unsigned char>& vchSig, const vector<unsigned char>& vchPubKey, const CScript& scriptCode,
-              const CTransaction& txTo, unsigned int nIn, int nHashType)
+              const CTransaction& txTo, unsigned int nIn, int nHashType, int nEraHeight)
 {
     static CSignatureCache signatureCache;
 
@@ -1300,6 +1316,16 @@ bool CheckSig(const vector<unsigned char>& vchSig, const vector<unsigned char>& 
 
     uint256 sighash = SignatureHash(scriptCode, txTo, nIn, nHashType);
 
+    // The original OpenSSL CKey::Verify accepted high-S DER signatures at every
+    // height. The low-S-only restriction is a policy check in
+    // IsCanonicalSignature(), which EvalScript runs on the ORIGINAL DER bytes
+    // before this function (post-Pharao nLenS > 32 rejected; 32-byte high-S
+    // accepted at all heights). Do not gate crypto solely by era or normalize
+    // before that policy check: restore height-independent cryptographic
+    // acceptance here and let the original-byte policy decide. nEraHeight is
+    // retained for call-site compatibility and is intentionally unused.
+    (void)nEraHeight;
+
     if (signatureCache.Get(sighash, vchSigCopy, vchPubKey))
         return true;
 
@@ -1307,7 +1333,7 @@ bool CheckSig(const vector<unsigned char>& vchSig, const vector<unsigned char>& 
     if (!key.SetPubKey(vchPubKey))
         return false;
 
-    if (!key.Verify(sighash, vchSigCopy))
+    if (!key.Verify(sighash, vchSigCopy, /*allowHighS=*/true))
         return false;
 
     // CRITICAL FIX (2026-07-04): Cache Set must use vchSigCopy (the actual bytes
@@ -1716,15 +1742,15 @@ bool ExtractDestinations(const CScript& scriptPubKey, TxnOutType& typeRet, vecto
 }
 
 bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, const CTransaction& txTo, unsigned int nIn,
-                  int nHashType)
+                  int nHashType, int nEraHeight)
 {
     vector<vector<unsigned char> > stack, stackCopy;
-    if (!EvalScript(stack, scriptSig, txTo, nIn, nHashType))
+    if (!EvalScript(stack, scriptSig, txTo, nIn, nHashType, nEraHeight))
         return false;
 
     stackCopy = stack;
 
-    if (!EvalScript(stack, scriptPubKey, txTo, nIn, nHashType))
+    if (!EvalScript(stack, scriptPubKey, txTo, nIn, nHashType, nEraHeight))
         return false;
     if (stack.empty())
         return false;
@@ -1742,7 +1768,7 @@ bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, const C
         CScript pubKey2(pubKeySerialized.begin(), pubKeySerialized.end());
         popstack(stackCopy);
 
-        if (!EvalScript(stackCopy, pubKey2, txTo, nIn, nHashType))
+        if (!EvalScript(stackCopy, pubKey2, txTo, nIn, nHashType, nEraHeight))
             return false;
         if (stackCopy.empty())
             return false;

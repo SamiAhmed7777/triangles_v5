@@ -1216,7 +1216,7 @@ public:
     bool ReadFromDisk(const CBlockIndex* pindex, bool fReadTransactions=true);
     bool SetBestChain(CTxDBBase& txdb, CBlockIndex* pindexNew);
     bool AddToBlockIndex(unsigned int nFile, unsigned int nBlockPos, const uint256& hashProofOfStake);
-    bool CheckBlock(bool fCheckPOW=true, bool fCheckMerkleRoot=true, bool fCheckSig=true) const;
+    bool CheckBlock(bool fCheckPOW=true, bool fCheckMerkleRoot=true, bool fCheckSig=true, int nEraHeight=-1) const;
     [[nodiscard]] bool AcceptBlock();
     bool GetCoinAge(uint64_t& nCoinAge) const; // triangles: calculate total coin age spent in block
     bool SignBlock(CWallet& keystore, int64_t nFees);
@@ -1453,6 +1453,23 @@ public:
     }
 };
 
+// Equal-trust tip ordering (ungated by height): earlier block time first, then
+// lower block hash. Extracted verbatim from AddToBlockIndex so tests can cover
+// both branches without a height gate. The 2-minute equal-trust reorg rate
+// limit is a separate runtime reorg rule; its state resets on restart.
+inline bool PreferEqualTrustTip(const CBlockIndex& candidate, const CBlockIndex& best)
+{
+    if (candidate.nTime < best.nTime)
+        return true;
+    if (candidate.nTime == best.nTime)
+        return candidate.GetBlockHash() < best.GetBlockHash();
+    return false;
+}
+
+inline bool EqualTrustReorgAllowed(int64_t nNow, int64_t nLastEqualTrustReorg)
+{
+    return nNow - nLastEqualTrustReorg > 2 * 60;
+}
 
 
 /** Used to marshal pointers into hashes for db storage. */
@@ -1896,22 +1913,24 @@ private:
     const CTransaction* ptxTo;
     unsigned int nIn;
     int nHashType;
+    int nEraHeight; // #507: explicit era context captured with the check
 
 public:
-    CScriptCheck() : ptxTo(nullptr), nIn(0), nHashType(0) {}
+    CScriptCheck() : ptxTo(nullptr), nIn(0), nHashType(0), nEraHeight(-1) {}
 
     CScriptCheck(const CScript& scriptPubKeyIn, const CScript& scriptSigIn,
-                 const CTransaction& txToIn, unsigned int nInIn, int nHashTypeIn)
+                 const CTransaction& txToIn, unsigned int nInIn, int nHashTypeIn,
+                 int nEraHeightIn=-1)
         : scriptPubKey(scriptPubKeyIn), scriptSig(scriptSigIn),
-          ptxTo(&txToIn), nIn(nInIn), nHashType(nHashTypeIn) {}
+          ptxTo(&txToIn), nIn(nInIn), nHashType(nHashTypeIn), nEraHeight(nEraHeightIn) {}
 
     bool operator()()
     {
         if (!ptxTo)
             return false;
-        if (!VerifyScript(scriptSig, scriptPubKey, *ptxTo, nIn, nHashType))
+        if (!VerifyScript(scriptSig, scriptPubKey, *ptxTo, nIn, nHashType, nEraHeight))
             return false;
-        scriptVerifyCache.Set(ptxTo->GetHash(), nIn);
+        scriptVerifyCache.Set(ptxTo->GetHash(), nIn, EraAllowsHighS(nEraHeight));
         return true;
     }
 
@@ -1922,6 +1941,7 @@ public:
         std::swap(ptxTo, other.ptxTo);
         std::swap(nIn, other.nIn);
         std::swap(nHashType, other.nHashType);
+        std::swap(nEraHeight, other.nEraHeight);
     }
 };
 

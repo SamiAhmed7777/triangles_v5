@@ -151,6 +151,9 @@ public:
     // the "u" keyspace). The iterator yields raw serialized key/value bytes.
     virtual std::unique_ptr<CTxDBIteratorBase> NewIterator() const = 0;
 
+    // Test fixture access for removing its synthetic block-index records.
+    friend struct StrictContextTestDbAccessor;
+
 protected:
     bool fReadOnly = false;
 

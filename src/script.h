@@ -588,7 +588,16 @@ public:
 
 
 
-bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& script, const CTransaction& txTo, unsigned int nIn, int nHashType);
+// Era context helpers (#507): nEraHeight is the parent height that the proven
+// historical predicate evaluates (the same value global pindexBest held during
+// serial best-chain validation). -1 means "derive from global pindexBest" and
+// fails closed to post-era strict policy when no best state is available.
+int ResolveEraHeight(int nEraHeight);
+bool EraAllowsHighS(int nEraHeight);
+// Original-byte canonical policy check. Callers must run this on the DER bytes
+// before any cryptographic representation normalization (e.g. low-S S).
+bool IsCanonicalSignature(const std::vector<unsigned char>& vchSig, int nEraHeight=-1);
+bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& script, const CTransaction& txTo, unsigned int nIn, int nHashType, int nEraHeight=-1);
 bool Solver(const CScript& scriptPubKey, TxnOutType& typeRet, std::vector<std::vector<unsigned char> >& vSolutionsRet);
 int ScriptSigArgsExpected(TxnOutType t, const std::vector<std::vector<unsigned char> >& vSolutions);
 [[nodiscard]] bool IsStandard(const CScript& scriptPubKey);
@@ -600,7 +609,7 @@ bool ExtractDestinations(const CScript& scriptPubKey, TxnOutType& typeRet, std::
 [[nodiscard]] bool SignSignature(const CKeyStore& keystore, const CScript& fromPubKey, CTransaction& txTo, unsigned int nIn, int nHashType=SIGHASH_ALL);
 [[nodiscard]] bool SignSignature(const CKeyStore& keystore, const CTransaction& txFrom, CTransaction& txTo, unsigned int nIn, int nHashType=SIGHASH_ALL);
 [[nodiscard]] bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, const CTransaction& txTo, unsigned int nIn,
-                  int nHashType);
+                  int nHashType, int nEraHeight=-1);
 [[nodiscard]] bool VerifySignature(const CTransaction& txFrom, const CTransaction& txTo, unsigned int nIn, int nHashType);
 
 // Given two sets of signatures for scriptPubKey, possibly with OP_0 placeholders,

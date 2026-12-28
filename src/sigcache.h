@@ -35,24 +35,27 @@ private:
     mutable CCriticalSection cs;
     std::unordered_set<uint256, Uint256Hasher> setValid;
 
-    uint256 ComputeKey(const uint256& txid, unsigned int nIn) const
+    uint256 ComputeKey(const uint256& txid, unsigned int nIn, bool fPrePharao) const
     {
-        unsigned char data[36]; // 32 bytes txid + 4 bytes input index
+        unsigned char data[37]; // 32 bytes txid + 4 bytes input index + 1 era bit
         memcpy(data, txid.begin(), 32);
         memcpy(data + 32, &nIn, 4);
+        data[36] = fPrePharao ? 1 : 0;
         uint256 result;
-        SHA256(data, 36, (unsigned char*)&result);
+        SHA256(data, 37, (unsigned char*)&result);
         return result;
     }
 
 public:
-    bool Get(const uint256& txid, unsigned int nIn) const
+    // Era bit (#507): a pre-Pharao high-S success must never satisfy a
+    // post-era lookup for the same (txid, input index).
+    bool Get(const uint256& txid, unsigned int nIn, bool fPrePharao=false) const
     {
         LOCK(cs);
-        return setValid.count(ComputeKey(txid, nIn)) > 0;
+        return setValid.count(ComputeKey(txid, nIn, fPrePharao)) > 0;
     }
 
-    void Set(const uint256& txid, unsigned int nIn)
+    void Set(const uint256& txid, unsigned int nIn, bool fPrePharao=false)
     {
         LOCK(cs);
         if (setValid.size() >= MAX_CACHE_SIZE)
@@ -65,7 +68,7 @@ public:
                 --nEvict;
             }
         }
-        setValid.insert(ComputeKey(txid, nIn));
+        setValid.insert(ComputeKey(txid, nIn, fPrePharao));
     }
 };
 

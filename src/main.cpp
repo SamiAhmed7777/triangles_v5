@@ -2083,21 +2083,33 @@ bool CTransaction::ConnectInputs(CTxDBBase& txdb, const MapPrevTx& inputs,
             // gate to its original form).
             if (!(fBlock && (nBestHeight < Checkpoints::GetTotalBlocksEstimate()) && !fStrictAuditMode))
             {
+                // #507: explicit era context (parent height for blocks; tip
+                // height for mempool) captured before any parallel/queue work,
+                // matching the proven serial-import predicate instead of the
+                // mutable global pindexBest.
+                const int nEraHeight = pindexBlock
+                    ? (fBlock ? (pindexBlock->nHeight > 0 ? pindexBlock->nHeight - 1 : 0)
+                              : pindexBlock->nHeight)
+                    : -1;
+                const bool fEraPrePharao = EraAllowsHighS(nEraHeight);
+
                 // Check signature cache: skip re-verification for scripts already
                 // validated during mempool acceptance or prior block connections.
-                if (scriptVerifyCache.Get(hashTx, i))
+                // Key includes the era bit so a pre-era success cannot satisfy a
+                // post-era lookup.
+                if (scriptVerifyCache.Get(hashTx, i, fEraPrePharao))
                     continue;
 
                 if (pvChecks)
                 {
-                    pvChecks->push_back(CScriptCheck(entry.scriptPubKey, vin[i].scriptSig, *this, i, 0));
+                    pvChecks->push_back(CScriptCheck(entry.scriptPubKey, vin[i].scriptSig, *this, i, 0, nEraHeight));
                 }
                 else
                 {
                     // Verify signature using scriptPubKey from UTXO entry
-                    if (!VerifyScript(vin[i].scriptSig, entry.scriptPubKey, *this, i, 0))
+                    if (!VerifyScript(vin[i].scriptSig, entry.scriptPubKey, *this, i, 0, nEraHeight))
                         return DoS(100, error("ConnectInputs() : %s VerifySignature failed", GetHash().ToString().substr(0,10).c_str()));
-                    scriptVerifyCache.Set(hashTx, i);
+                    scriptVerifyCache.Set(hashTx, i, fEraPrePharao);
                 }
             }
         }
@@ -3252,13 +3264,13 @@ bool CBlock::AddToBlockIndex(unsigned int nFile, unsigned int nBlockPos, const u
     pindexNew->hashProofOfStake = hashProofOfStake;
 
     // triangles: compute stake modifier
-    // Skip expensive computation during initial sync for blocks far below checkpoint.
-    // Only compute for last 1000 blocks before checkpoint and all blocks above it.
-    // This is safe because PoS verification is already skipped below checkpoint.
+    // Preserve the historical pre-checkpoint fast path in default mode.
+    // Strict audit verifies PoS below the checkpoint, so it must also compute
+    // the stake modifiers that those historical kernel checks depend on.
     uint64_t nStakeModifier = 0;
     bool fGeneratedStakeModifier = false;
     int nCheckpointHeight = Checkpoints::GetTotalBlocksEstimate();
-    if (pindexNew->nHeight >= nCheckpointHeight - 1000)
+    if (fStrictAuditMode || pindexNew->nHeight >= nCheckpointHeight - 1000)
     {
         if (!ComputeNextStakeModifier(pindexNew->pprev, nStakeModifier, fGeneratedStakeModifier))
             return error("AddToBlockIndex() : ComputeNextStakeModifier() failed");
@@ -3307,16 +3319,12 @@ bool CBlock::AddToBlockIndex(unsigned int nFile, unsigned int nBlockPos, const u
     if (pindexNew->nChainTrust > nBestChainTrust)
         fNewBest = true;
     else if (pindexNew->nChainTrust == nBestChainTrust && pindexBest &&
-             GetTime() - nLastEqualTrustReorg > 2 * 60)
+             EqualTrustReorgAllowed(GetTime(), nLastEqualTrustReorg))
     {
-        // Prefer earlier timestamp, then lower hash as final tiebreaker
-        bool fPreferNew = false;
-        if (pindexNew->nTime < pindexBest->nTime)
-            fPreferNew = true;
-        else if (pindexNew->nTime == pindexBest->nTime)
-            fPreferNew = (pindexNew->GetBlockHash() < pindexBest->GetBlockHash());
-
-        if (fPreferNew)
+        // Prefer earlier timestamp, then lower hash as final tiebreaker.
+        // This branch is deliberately NOT height-gated: the 2186941 fork
+        // gates only the timestamp-drift rule, not equal-trust ordering.
+        if (PreferEqualTrustTip(*pindexNew, *pindexBest))
         {
             fNewBest = true;
             nLastEqualTrustReorg = GetTime();
@@ -3349,7 +3357,7 @@ bool CBlock::AddToBlockIndex(unsigned int nFile, unsigned int nBlockPos, const u
 
 
 
-bool CBlock::CheckBlock(bool fCheckPOW, bool fCheckMerkleRoot, bool fCheckSig) const
+bool CBlock::CheckBlock(bool fCheckPOW, bool fCheckMerkleRoot, bool fCheckSig, int nEraHeight) const
 {
     // These are checks that are independent of context
     // that can be verified before saving an orphan block.
@@ -3663,12 +3671,14 @@ bool ProcessBlock(CNode* pfrom, CBlock* pblock)
     // block signature. Only a candidate height committed by the latest
     // hardened checkpoint uses the historical fast path.
     bool checkBlockSignature = true;
+    int nParentHeight = -1;
     const auto prevIt = mapBlockIndex.find(pblock->hashPrevBlock);
     if (prevIt != mapBlockIndex.end()) {
-        const int candidateHeight = prevIt->second->nHeight + 1;
+        nParentHeight = prevIt->second->nHeight;
+        const int candidateHeight = nParentHeight + 1;
         checkBlockSignature = IsBlockSignatureRequiredAtHeight(candidateHeight);
     }
-    if (!pblock->CheckBlock(true, true, checkBlockSignature))
+    if (!pblock->CheckBlock(true, true, checkBlockSignature, nParentHeight))
     {
         printf("IBD-DIAG: CheckBlock FAILED for %s (PoS=%d, IBD=%d) from %s\n",
             hash.ToString().substr(0,20).c_str(), pblock->IsProofOfStake(), IsInitialBlockDownload(), strFrom.c_str());
@@ -3889,6 +3899,14 @@ bool CBlock::SignBlock(CWallet& wallet, int64_t nFees)
 }
 
 // triangles: check block signature
+//
+// #520: the original native block-signature path called CKey::Verify, which
+// was OpenSSL ECDSA_verify (64d03a4 key.cpp:373-379; Pharao 69aedf2
+// key.cpp:451-457) and never applied the tx-script low-S predicate to block
+// signatures. No original activation added a block-signature low-S rule; the
+// low-S-only result came from the 55c2025 libsecp256k1 migration. Restore that
+// proven behaviour: high-S block signatures verify at every height, while
+// wrong digest/key still fail. There is deliberately no era/cutoff parameter.
 bool CBlock::CheckBlockSignature() const
 {
     if (IsProofOfWork())
@@ -3910,7 +3928,7 @@ bool CBlock::CheckBlockSignature() const
             return false;
         if (vchBlockSig.empty())
             return false;
-        return key.Verify(GetHash(), vchBlockSig);
+        return key.Verify(GetHash(), vchBlockSig, /*allowHighS=*/true);
     }
 
     return false;

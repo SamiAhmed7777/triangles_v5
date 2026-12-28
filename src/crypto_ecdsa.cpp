@@ -138,7 +138,8 @@ int ecdsa_signature_parse_der_lax(const secp256k1_context* ctx,
 
 bool ECDSA_verify_secp256k1(const unsigned char hash32[32],
                             const unsigned char* sig, std::size_t sig_len,
-                            const unsigned char* pubkey, std::size_t pubkey_len)
+                            const unsigned char* pubkey, std::size_t pubkey_len,
+                            bool allow_high_s)
 {
     if (sig_len == 0)                           return false;
     if (pubkey_len != 33 && pubkey_len != 65)   return false;
@@ -153,6 +154,16 @@ bool ECDSA_verify_secp256k1(const unsigned char hash32[32],
     secp256k1_ecdsa_signature parsed_sig;
     if (!ecdsa_signature_parse_der_lax(ctx, &parsed_sig, sig, sig_len))
         return false;
+
+    // Compatibility shim, not policy: the original OpenSSL backend accepted
+    // high-S DER signatures. The pinned libsecp256k1 verifier is low-S-only,
+    // so when requested normalize S to its equivalent low-S form before
+    // verifying. Script validation must apply IsCanonicalSignature() to the
+    // original DER bytes BEFORE calling here (never normalize before policy);
+    // callers such as CheckSig pass true to restore original crypto semantics
+    // at every height.
+    if (allow_high_s)
+        secp256k1_ecdsa_signature_normalize(ctx, &parsed_sig, &parsed_sig);
 
     return secp256k1_ecdsa_verify(ctx, &parsed_sig, hash32, &pk) == 1;
 }

@@ -321,14 +321,15 @@ bool CKey::SetCompactSignature(uint256 hash, const std::vector<unsigned char>& v
     return SetPubKey(CPubKey(vchPub));
 }
 
-bool CKey::Verify(uint256 hash, const std::vector<unsigned char>& vchSig)
+bool CKey::Verify(uint256 hash, const std::vector<unsigned char>& vchSig,
+                  bool allowHighS)
 {
     if (vchSig.empty() || !fSet) return false;
 
     return ECDSA_verify_secp256k1(
         reinterpret_cast<const unsigned char*>(&hash),
         &vchSig[0], vchSig.size(),
-        &vchPubKey[0], vchPubKey.size());
+        &vchPubKey[0], vchPubKey.size(), allowHighS);
 }
 
 bool CKey::VerifyCompact(uint256 hash, const std::vector<unsigned char>& vchSig)
