@@ -38,6 +38,8 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <atomic>
+#include <algorithm>
 #include <cctype>
 #include <system_error>
 #include <vector>
@@ -1070,6 +1072,100 @@ bool DownloadUtxoSnapshot(const std::string& host,
 
     fs::remove(tmpPath);
     printf("Bootstrap: UTXO snapshot loaded successfully.\n");
+    return true;
+}
+
+namespace {
+std::atomic<bool> g_blockFileImportPending{false};
+}
+
+bool BlockFileImportPending()
+{
+    return g_blockFileImportPending.load();
+}
+
+bool ParseBlockFileSha256(const std::string& text, std::string& sha256Hex)
+{
+    size_t i = 0;
+    while (i < text.size() && (text[i] == ' ' || text[i] == '\t' ||
+                               text[i] == '\r' || text[i] == '\n'))
+        ++i;
+    if (text.size() - i < 64)
+        return false;
+    std::string hex = text.substr(i, 64);
+    for (char c : hex) {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
+            return false;
+    }
+    std::transform(hex.begin(), hex.end(), hex.begin(),
+                   [](unsigned char c) { return (char)std::tolower(c); });
+    sha256Hex = hex;
+    return true;
+}
+
+bool DownloadBlockFile(const std::string& host,
+                       const fs::path& dataDir,
+                       ProgressCallback progressFn,
+                       std::string& strError)
+{
+    const bool noProxy = true;
+
+    // The SHA256 sidecar is served from the same TLS-protected host as the
+    // block file. It is not a trust root, but it detects truncated or corrupted
+    // transfers before the chain database is rebuilt from the file.
+    fs::path tmpSum = dataDir / "blk0001.dat.sha256.tmp";
+    if (!DownloadFile(host, std::string(BASE_PATH) + "blk0001.dat.sha256",
+                      tmpSum, nullptr, strError, noProxy, -1, 1024 * 1024)) {
+        fs::remove(tmpSum);
+        return false;
+    }
+    const std::string sumText = ReadFileToString(tmpSum);
+    fs::remove(tmpSum);
+    std::string expectedSha;
+    if (!ParseBlockFileSha256(sumText, expectedSha)) {
+        strError = "Cannot parse downloaded blk0001.dat.sha256";
+        return false;
+    }
+
+    fs::path tmpPath = dataDir / "blk0001.dat.tmp";
+    printf("Bootstrap: downloading block file from %s%sblk0001.dat...\n",
+           host.c_str(), BASE_PATH);
+    if (!DownloadFile(host, std::string(BASE_PATH) + "blk0001.dat",
+                      tmpPath, progressFn, strError, noProxy)) {
+        fs::remove(tmpPath);
+        return false;
+    }
+
+    const std::string actualSha = Sha256OfFile(tmpPath);
+    if (actualSha.empty()) {
+        strError = "Cannot read downloaded block file for SHA256 verification";
+        fs::remove(tmpPath);
+        return false;
+    }
+    if (actualSha != expectedSha) {
+        strError = "Block file SHA256 does not match the published sidecar";
+        fs::remove(tmpPath);
+        return false;
+    }
+    printf("Bootstrap: block file SHA256 verified (%s)\n", actualSha.substr(0, 16).c_str());
+
+    std::error_code ec;
+    fs::path finalPath = dataDir / "blk0001.dat";
+    fs::rename(tmpPath, finalPath, ec);
+    if (ec) {
+        // Windows rename does not replace an existing destination.
+        fs::remove(finalPath, ec);
+        ec.clear();
+        fs::rename(tmpPath, finalPath, ec);
+    }
+    if (ec) {
+        strError = "Cannot install downloaded blk0001.dat: " + ec.message();
+        fs::remove(tmpPath);
+        return false;
+    }
+
+    g_blockFileImportPending.store(true);
+    printf("Bootstrap: block file installed; chain database will be rebuilt from it.\n");
     return true;
 }
 

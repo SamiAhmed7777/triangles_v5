@@ -65,6 +65,12 @@ unsigned int nModifierInterval = 5 * 60 ; //  .5 time to elapse before new modif
 int64_t nChainStartTime = 1405500418;
 int nCoinbaseMaturity = 7; //overall maturity: currently 7 blocks, maybe subject to increase
 
+// Height at which the coinbase/coinstake maturity rule starts being enforced
+// when connecting blocks. Block 2204151 spends a coinstake output at depth 4
+// and was accepted by every tri7 node (see ConnectInputs()), so Classic
+// grandfathers that historical divergence and enforces the rule from here on.
+extern const int nCoinbaseMaturityEnforcementHeight = 2204152;
+
 CBlockIndex* pindexGenesisBlock = nullptr;
 int nBestHeight = -1;
 bool fLoadedFromSnapshot = false; // set true by UtxoSnapshot::LoadSnapshot on success
@@ -2020,6 +2026,24 @@ unsigned int CTransaction::GetP2SHSigOpCount(const MapPrevTx& inputs) const
     return nSigOps;
 }
 
+bool IsImmatureCoinbaseOrCoinstakeSpend(int nBlockHeight, int nEntryHeight, bool fCoinBase, bool fCoinStake)
+{
+    if (!fCoinBase && !fCoinStake)
+        return false;
+    // Historical divergence parity with tri7 (T7-08): block 2204151
+    // (a4cd2adc7566f5718e1c04f0cf41b83ba8b326f0acb532d883e9d1cef9799aad) spends
+    // coinstake output e09191f7...:1 created at height 2204147, i.e. at depth 4.
+    // The live Rust node (tri7) enforces maturity only on live tip extensions,
+    // so every Rust node accepted 2204151 and the network built ~34k blocks on
+    // it; a Classic node replaying history must accept the same block or it can
+    // never rejoin the live chain. Blocks below the enforcement height are
+    // grandfathered; every block at or above it (and every mempool check, which
+    // runs against the current tip) keeps the original rule.
+    if (nBlockHeight < nCoinbaseMaturityEnforcementHeight)
+        return false;
+    return nBlockHeight - nEntryHeight < nCoinbaseMaturity;
+}
+
 bool CTransaction::ConnectInputs(CTxDBBase& txdb, const MapPrevTx& inputs,
     const CBlockIndex* pindexBlock, bool fBlock, bool fMiner,
     std::vector<CScriptCheck>* pvChecks)
@@ -2041,7 +2065,8 @@ bool CTransaction::ConnectInputs(CTxDBBase& txdb, const MapPrevTx& inputs,
 
             if (entry.fCoinBase || entry.fCoinStake)
             {
-                if (pindexBlock->nHeight - entry.nHeight < nCoinbaseMaturity)
+                if (IsImmatureCoinbaseOrCoinstakeSpend(pindexBlock->nHeight, entry.nHeight,
+                                                       entry.fCoinBase, entry.fCoinStake))
                     return error("ConnectInputs() : tried to spend %s at depth %d", entry.fCoinBase ? "coinbase" : "coinstake", pindexBlock->nHeight - entry.nHeight);
             }
 
@@ -4672,6 +4697,7 @@ bool FastImportBlockFile()
 
             int64_t nRunningSupply = 0;
             int nApplied = 0;
+            int nMissingUtxo = 0;
             for (CBlockIndex* pindex : vMain)
             {
                 if (fRequestShutdown)
@@ -4728,10 +4754,18 @@ bool FastImportBlockFile()
                             CUtxoEntry uprev;
                             if (!txdb.ReadUtxo(txin.prevout.hash, txin.prevout.n, uprev))
                             {
-                                txdb.TxnAbort();
-                                return error("FastImportBlockFile: missing spent UTXO %s:%u at height %d",
-                                             txin.prevout.hash.ToString().c_str(), txin.prevout.n,
-                                             pindex->nHeight);
+                                // The chain contains duplicate spends below the last
+                                // checkpoint (block 2206873 re-spends the coinstake
+                                // output efcc6916..:1 already spent at 2206162). The
+                                // assume-valid ConnectBlock path tolerates a missing
+                                // input, so the reindex must too: count it, skip the
+                                // value contribution, and keep replaying.
+                                ++nMissingUtxo;
+                                if (nMissingUtxo <= 10)
+                                    printf("FastImport: missing spent UTXO %s:%u at height %d (tolerated)\n",
+                                           txin.prevout.hash.ToString().c_str(), txin.prevout.n,
+                                           pindex->nHeight);
+                                continue;
                             }
                             nBlockValueIn += uprev.nValue;
                             if (!txdb.EraseUtxo(txin.prevout.hash, txin.prevout.n))
@@ -4794,6 +4828,8 @@ bool FastImportBlockFile()
                     uiInterface.InitMessage(strprintf(_("Building UTXO set... %d%%"), pct2));
                 }
             }
+            if (nMissingUtxo > 0)
+                printf("FastImport: tolerated %d missing spent UTXO(s) during active-chain replay\n", nMissingUtxo);
         }
 
         // Final commit

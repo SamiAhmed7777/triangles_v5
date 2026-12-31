@@ -60,6 +60,24 @@ namespace Bootstrap {
                               ProgressCallback progressFn,
                               std::string& strError);
 
+    // Download the chain-ordered block file (blk0001.dat) published on the
+    // bootstrap host and verify it against the SHA256 sidecar served beside it
+    // (/blk0001.dat.sha256). On success dataDir/blk0001.dat is replaced and
+    // BlockFileImportPending() becomes true; the caller must then rebuild the
+    // chain database from it (the -reindex / FastImportBlockFile path).
+    bool DownloadBlockFile(const std::string& host,
+                           const std::filesystem::path& dataDir,
+                           ProgressCallback progressFn,
+                           std::string& strError);
+
+    // True once DownloadBlockFile() has installed a verified blk0001.dat that
+    // the chain database has not been rebuilt from yet.
+    bool BlockFileImportPending();
+
+    // Parse the SHA256 out of a "sha256sum" style sidecar line
+    // ("<64 hex>  <filename>"). Returns false on anything malformed.
+    bool ParseBlockFileSha256(const std::string& text, std::string& sha256Hex);
+
 } // namespace Bootstrap
 
 #endif // TRIANGLES_BOOTSTRAP_H

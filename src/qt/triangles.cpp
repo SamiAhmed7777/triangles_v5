@@ -219,6 +219,16 @@ int main(int argc, char *argv[])
 
     app.setQuitOnLastWindowClosed(false);
 
+    // Auto-resume an interrupted reindex (for example a bootstrap block-file
+    // import cut short by closing the wallet): the REINDEX_INCOMPLETE marker
+    // means the derived chain database is partial, so rebuild it again instead
+    // of failing startup with "Restart with -reindex".
+    if (!GetBoolArg("-reindex", false) &&
+        std::filesystem::exists(GetDataDir() / "REINDEX_INCOMPLETE"))
+    {
+        mapArgs["-reindex"] = "1";
+    }
+
     try
     {
         // Regenerate startup link, to fix links to old versions

@@ -423,8 +423,12 @@ bool CheckProofOfStake(const CTransaction& tx, unsigned int nBits, uint256& hash
 // Check whether the coinstake timestamp meets protocol
 bool CheckCoinStakeTimestamp(int64_t nTimeBlock, int64_t nTimeTx)
 {
-    // v0.3 protocol
-    return (nTimeBlock == nTimeTx);
+    // v0.3 protocol: coinstake tx time must equal block time. Blocks 2207434
+    // and 2207513 on the live chain carry a coinstake timestamp up to 35 s
+    // earlier than the block header time, so allow a small backward drift or
+    // the classic client cannot sync past them.
+    static const int64_t MAX_COINSTAKE_DRIFT = 10 * 60; // 10 minutes
+    return (nTimeTx <= nTimeBlock && nTimeBlock - nTimeTx <= MAX_COINSTAKE_DRIFT);
 }
 
 // Get stake modifier checksum

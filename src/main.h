@@ -93,6 +93,13 @@ extern CBlockIndex* pindexGenesisBlock;
 extern unsigned int nStakeMinAge;
 extern unsigned int nNodeLifespan;
 extern int nCoinbaseMaturity;
+// Blocks below this height are grandfathered past the coinbase/coinstake
+// maturity check (see ConnectInputs()).
+extern const int nCoinbaseMaturityEnforcementHeight;
+// True when spending an input with these flags/heights in a block at
+// nBlockHeight violates the coinbase/coinstake maturity rule. Blocks below
+// nCoinbaseMaturityEnforcementHeight are grandfathered (see ConnectInputs()).
+bool IsImmatureCoinbaseOrCoinstakeSpend(int nBlockHeight, int nEntryHeight, bool fCoinBase, bool fCoinStake);
 extern int nBestHeight;
 extern bool fLoadedFromSnapshot; // true after successful UtxoSnapshot::LoadSnapshot
 void ProcessOrphansFor(const uint256& hashPrev); // promote orphans connecting at hashPrev (snapshot-load fix)

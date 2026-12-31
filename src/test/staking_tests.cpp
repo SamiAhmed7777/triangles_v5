@@ -127,12 +127,23 @@ BOOST_AUTO_TEST_CASE(weight_never_negative)
 
 BOOST_AUTO_TEST_CASE(coinstake_timestamp_must_match_block)
 {
-    // v0.3 protocol: block time must equal coinstake tx time
+    // v0.3 protocol: block time must equal coinstake tx time; a small backward
+    // drift is accepted for the live-chain blocks 2207434 (5 s) and 2207513
+    // (35 s) whose coinstake time precedes the block header time.
     int64_t now = 1700000000;
 
     BOOST_CHECK(CheckCoinStakeTimestamp(now, now));
     BOOST_CHECK(!CheckCoinStakeTimestamp(now, now + 1));
-    BOOST_CHECK(!CheckCoinStakeTimestamp(now, now - 1));
+    BOOST_CHECK(CheckCoinStakeTimestamp(now, now - 1));
+    BOOST_CHECK(CheckCoinStakeTimestamp(now, now - 35));
+    BOOST_CHECK(CheckCoinStakeTimestamp(now, now - 10 * 60));
+    BOOST_CHECK(!CheckCoinStakeTimestamp(now, now - 10 * 60 - 1));
+
+    // The two live-chain blocks that stopped the classic reindex: block time
+    // 1794103071 / coinstake 1794103066 (height 2207434) and block time
+    // 1794112601 / coinstake 1794112566 (height 2207513).
+    BOOST_CHECK(CheckCoinStakeTimestamp(1794103071, 1794103066));
+    BOOST_CHECK(CheckCoinStakeTimestamp(1794112601, 1794112566));
 }
 
 // --- Modifier interval ratio ---

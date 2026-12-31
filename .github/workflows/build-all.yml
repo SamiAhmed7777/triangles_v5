@@ -407,6 +407,21 @@ jobs:
             mingw-w64-ucrt-x86_64-sqlite3
             mingw-w64-ucrt-x86_64-autotools
 
+      - name: Pin OpenSSL 3 for embedded Tor
+        # MSYS2 UCRT64 ships OpenSSL 4.x (4.1.1). Embedded Tor 0.4.9.6 TLS
+        # handshakes fail with OpenSSL 4 ("Unhandled OpenSSL errors ...
+        # TLS_ERROR at write client hello"), so the wallet never bootstraps
+        # Tor and has no peers. Install the last 3.x package explicitly.
+        run: |
+          # Keep the 4.x runtime DLLs: tools installed by msys2/setup-msys2
+          # (cmake, curl) link libcrypto-4-x64.dll, and pacman -U removes them
+          # when downgrading (cmake then dies with exit 127). The build itself
+          # compiles and links against the 3.6.5 headers/import libs.
+          cp /ucrt64/bin/libcrypto-4-x64.dll /ucrt64/bin/libssl-4-x64.dll /tmp/ || true
+          pacman -U --noconfirm https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-openssl-3.6.5-1-any.pkg.tar.zst
+          cp /tmp/libcrypto-4-x64.dll /tmp/libssl-4-x64.dll /ucrt64/bin/ || true
+          openssl version
+
       - name: Set VERSION
         run: |
           MAJOR=$(grep 'CLIENT_VERSION_MAJOR' src/clientversion.h | tr -d '\r' | awk '{print $3}')
@@ -645,6 +660,21 @@ jobs:
             mingw-w64-ucrt-x86_64-rocksdb
             mingw-w64-ucrt-x86_64-sqlite3
             mingw-w64-ucrt-x86_64-autotools
+
+      - name: Pin OpenSSL 3 for embedded Tor
+        # MSYS2 UCRT64 ships OpenSSL 4.x (4.1.1). Embedded Tor 0.4.9.6 TLS
+        # handshakes fail with OpenSSL 4 ("Unhandled OpenSSL errors ...
+        # TLS_ERROR at write client hello"), so the wallet never bootstraps
+        # Tor and has no peers. Install the last 3.x package explicitly.
+        run: |
+          # Keep the 4.x runtime DLLs: tools installed by msys2/setup-msys2
+          # (cmake, curl) link libcrypto-4-x64.dll, and pacman -U removes them
+          # when downgrading (cmake then dies with exit 127). The build itself
+          # compiles and links against the 3.6.5 headers/import libs.
+          cp /ucrt64/bin/libcrypto-4-x64.dll /ucrt64/bin/libssl-4-x64.dll /tmp/ || true
+          pacman -U --noconfirm https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-openssl-3.6.5-1-any.pkg.tar.zst
+          cp /tmp/libcrypto-4-x64.dll /tmp/libssl-4-x64.dll /ucrt64/bin/ || true
+          openssl version
 
       - name: Configure
         run: |

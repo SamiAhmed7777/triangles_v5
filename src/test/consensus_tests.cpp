@@ -96,6 +96,34 @@ BOOST_AUTO_TEST_CASE(coinbase_maturity)
     BOOST_CHECK_EQUAL(nCoinbaseMaturity, 7);
 }
 
+// Block 2204151 (a4cd2adc...) contains tx d7f7a8db..., which spends coinstake
+// output e09191f7...:1 created at height 2204147 -- depth 4, below
+// nCoinbaseMaturity. tri7 enforced the maturity rule only on live tip
+// extensions, accepted that block, and the live network is built on it, so
+// Classic grandfathers the divergence and enforces the rule from 2204152 on.
+BOOST_AUTO_TEST_CASE(coinstake_maturity_enforcement_height)
+{
+    BOOST_CHECK_EQUAL(nCoinbaseMaturityEnforcementHeight, 2204152);
+    BOOST_CHECK_EQUAL(nCoinbaseMaturity, 7);
+
+    // The measured historical spend: depth 4 at height 2204151. Accepted
+    // (grandfathered) by the rule the live chain was built with.
+    BOOST_CHECK(!IsImmatureCoinbaseOrCoinstakeSpend(2204151, 2204147, false, true));
+    // The same spend shape one block later is still a maturity violation.
+    BOOST_CHECK(IsImmatureCoinbaseOrCoinstakeSpend(2204152, 2204147, false, true));
+    BOOST_CHECK(IsImmatureCoinbaseOrCoinstakeSpend(2204152, 2204147, true, false));
+
+    // Boundary: depth == nCoinbaseMaturity is mature, depth 6 is not.
+    BOOST_CHECK(!IsImmatureCoinbaseOrCoinstakeSpend(2204152, 2204145, false, true));
+    BOOST_CHECK(IsImmatureCoinbaseOrCoinstakeSpend(2204152, 2204146, false, true));
+    BOOST_CHECK(!IsImmatureCoinbaseOrCoinstakeSpend(2238901, 2238894, true, false));
+    BOOST_CHECK(IsImmatureCoinbaseOrCoinstakeSpend(2238901, 2238895, true, false));
+
+    // Ordinary (non-coinbase, non-coinstake) outputs are never gated here.
+    BOOST_CHECK(!IsImmatureCoinbaseOrCoinstakeSpend(2238901, 2238900, false, false));
+    BOOST_CHECK(!IsImmatureCoinbaseOrCoinstakeSpend(2204151, 2204150, false, false));
+}
+
 BOOST_AUTO_TEST_CASE(min_tx_fee)
 {
     BOOST_CHECK_EQUAL(MIN_TX_FEE, CENT / 100);
