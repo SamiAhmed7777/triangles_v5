@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Capture the actual GUI's splash and ordinary window on an isolated X server."""
 import argparse
+import base64
 import json
 import os
 import sys
 from pathlib import Path
 import signal
+import secrets
+import socket
+import urllib.request
 import subprocess
 import time
 import cv2
@@ -122,12 +126,34 @@ def capture(a):
     title = 'Cryptographic Triangles Classic - Wallet' if a.edition == 'classic' else 'Cryptographic Triangles Tri7'
     scale = 2 if a.case == 'high-dpi-minimum' else 1
     args = [str(a.binary.resolve())]
+    genesis_fixture = a.edition == 'classic' and a.case == 'normal'
+    snapshot_sentinel = b'Disposable legacy snapshot; normal wallet startup must ignore it.\n'
+    rpc_port = None
+    rpc_password = None
     if a.edition == 'classic':
         # This is a disposable, no-egress GUI diagnostic, not normal network
         # operation. The production Tor boot cannot complete in this namespace.
         # Use the existing explicit recovery options, not a product-code change.
-        args += [f'-datadir={data}', '-listen=0', '-connect=0', '-dnsseed=0', '-staking=0',
+        args += ['-listen=0', '-connect=0', '-dnsseed=0', '-staking=0',
                  '-notor=1', '-recovery-mode=1', '-i2p=0', '-splash=1']
+        if genesis_fixture:
+            # Do not bypass IntroDialog::pickDataDirectory with -datadir.
+            # Emulate the user's saved selection in the disposable QSettings
+            # profile, and leave a legacy snapshot file/flags behind. Neither
+            # should cause a download, prompt, import, or rename.
+            config = Path(os.environ.get('XDG_CONFIG_HOME', str(home / '.config'))) / 'Triangles'
+            config.mkdir(parents=True, exist_ok=True)
+            (config / 'Triangles-Qt.conf').write_text(f'[General]\nstrDataDir={data}\n')
+            (data / 'utxo-snapshot.bin').write_bytes(snapshot_sentinel)
+            with socket.socket() as sock:
+                sock.bind(('127.0.0.1', 0))
+                rpc_port = sock.getsockname()[1]
+            rpc_password = secrets.token_hex(32)
+            args += ['-snapshot=1', '-bootstrap=1', '-acceptanylocalsnapshot=1',
+                     '-server=1', '-rpcbind=127.0.0.1', f'-rpcport={rpc_port}',
+                     '-rpcuser=fixture', f'-rpcpassword={rpc_password}']
+        else:
+            args.append(f'-datadir={data}')
     else:
         args += ['--wallet', str(data / 'wallet.dat'), '--state-dir', str(data), '--profile-dir', str(home / 'profile'), '--rpc', 'none']
     if a.case == 'minimized':
@@ -220,6 +246,25 @@ def capture(a):
                             raise RuntimeError(f'TRI7 high-DPI minimum geometry mismatch: {w}x{h}')
                         cv2.imwrite(str(a.output / 'minimum-wallet.png'), frame())
                         print(f'Minimum wallet geometry at scale 2: {w}x{h}', flush=True)
+                    if genesis_fixture:
+                        assert (data / 'utxo-snapshot.bin').read_bytes() == snapshot_sentinel, 'Legacy snapshot altered'
+                        assert not list(data.glob('utxo-snapshot.bin.rejected.*')), 'Legacy snapshot renamed'
+                        auth = base64.b64encode(f'fixture:{rpc_password}'.encode()).decode()
+                        request = urllib.request.Request(f'http://127.0.0.1:{rpc_port}/',
+                            json.dumps({'jsonrpc':'1.0','id':'fixture','method':'getblockcount','params':[]}).encode(),
+                            {'Authorization': f'Basic {auth}', 'Content-Type':'application/json'})
+                        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                        for attempt in range(10):
+                            try:
+                                with opener.open(request, timeout=2) as reply:
+                                    answer = json.load(reply)
+                                assert answer.get('error') is None and answer.get('result') == 0, answer
+                                break
+                            except OSError:
+                                if attempt == 9:
+                                    raise
+                                time.sleep(.2)
+                        print('PASS: saved-directory wallet reaches genesis without consuming legacy snapshot or flags.', flush=True)
                     print('Startup artwork transitioned to the visible wallet window.', flush=True)
                     return
             else:

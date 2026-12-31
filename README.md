@@ -139,6 +139,9 @@ cmake --build build
 ## Running
 
 ### First Run
+
+Classic Wallet now resumes its existing chain or synchronizes from genesis via peers. It does not prompt to download a chain snapshot or import a staged UTXO snapshot. Existing wallet, chain and snapshot files are left untouched. Explicit legacy snapshot recovery remains available to daemon operators only; ordinary daemon startup also syncs from peers.
+
 ```bash
 mkdir -p ~/.triangles
 cat > ~/.triangles/triangles.conf << 'EOF'
