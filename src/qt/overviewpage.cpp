@@ -9,10 +9,20 @@
 #include "transactionfilterproxy.h"
 #include "guiutil.h"
 #include "guiconstants.h"
+#include "market_snapshot_qt.h"
+#include "util.h"
 
 #include <QAbstractItemDelegate>
 #include <QPainter>
 #include <QTimer>
+#include <QDateTime>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QLabel>
+#include <QPushButton>
+#include <QStringList>
+#include <QVBoxLayout>
 
 #define DECORATION_SIZE 64
 #define NUM_ITEMS 5
@@ -105,6 +115,30 @@ OverviewPage::OverviewPage(QWidget *parent) :
     filter(0)
 {
     ui->setupUi(this);
+
+    // Read-only, explicit local import. Never contact a market endpoint or
+    // derive a price from wallet balances or unverified network messages.
+    QWidget *marketPanel = new QWidget(this);
+    QVBoxLayout *marketLayout = new QVBoxLayout(marketPanel);
+    QLabel *marketHeading = new QLabel(tr("Market price per TRI"), marketPanel);
+    marketStatus = new QLabel(marketPanel);
+    marketPrices = new QLabel(marketPanel);
+    marketStatus->setTextFormat(Qt::PlainText);
+    marketStatus->setWordWrap(true);
+    marketPrices->setTextFormat(Qt::PlainText);
+    marketPrices->setWordWrap(true);
+    marketPrices->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    QPushButton *marketImport = new QPushButton(tr("Import market snapshot"), marketPanel);
+    marketLayout->addWidget(marketHeading);
+    marketLayout->addWidget(marketPrices);
+    marketLayout->addWidget(marketStatus);
+    marketLayout->addWidget(marketImport);
+    ui->verticalLayout_2->insertWidget(1, marketPanel);
+    connect(marketImport, &QPushButton::clicked, this, &OverviewPage::importMarketSnapshot);
+    QTimer *marketTimer = new QTimer(this);
+    connect(marketTimer, &QTimer::timeout, this, &OverviewPage::refreshMarketPrices);
+    marketTimer->start(15000);
+    refreshMarketPrices();
 
     // Recent transactions
     ui->listTransactions->setItemDelegate(txdelegate);
@@ -234,3 +268,58 @@ void OverviewPage::showOutOfSyncWarning(bool fShow)
     ui->labelTransactionsStatus->setVisible(fShow);
 }
 
+
+void OverviewPage::importMarketSnapshot()
+{
+    const QString path = QFileDialog::getOpenFileName(this, tr("Import market snapshot"),
+        QString(), tr("Market snapshots (*.json)"));
+    if (path.isEmpty())
+        return;
+    QFile file(path);
+    bool accepted = false;
+    tri_market::Snapshot candidate;
+    if (QFileInfo(file).isFile() && file.open(QIODevice::ReadOnly)) {
+        const QByteArray bytes = file.read(tri_market::maxSnapshotBytes + 1);
+        accepted = file.error() == QFileDevice::NoError && file.atEnd()
+            && tri_market::parseSnapshot(bytes, fTestNet ? "testnet" : "mainnet",
+                QDateTime::currentSecsSinceEpoch(), candidate);
+    }
+    marketSnapshot = accepted ? std::move(candidate) : tri_market::Snapshot{};
+    refreshMarketPrices();
+    if (!accepted)
+        marketStatus->setText(tr("Snapshot rejected: invalid, wrong network, unreadable, or future-dated."));
+}
+
+void OverviewPage::refreshMarketPrices()
+{
+    const auto state = tri_market::status(marketSnapshot, fTestNet ? "testnet" : "mainnet",
+        QDateTime::currentSecsSinceEpoch());
+    if (state == tri_market::Status::Invalid) {
+        marketPrices->setText(tr("BTC — unavailable\nETH — unavailable\nUSDT — unavailable"));
+        // Keep a rejection message on the timer refresh; successful imports reset below.
+        if (marketStatus->text().isEmpty() || !marketSnapshot.version.empty())
+            marketStatus->setText(tr("No valid market snapshot. Import a TRI-MARKET/1 file."));
+        return;
+    }
+    QStringList lines;
+    for (const char *currency : {"BTC", "ETH", "USDT"}) {
+        const auto it = marketSnapshot.quotes.find(currency);
+        const QString pair = QString::fromLatin1(currency);
+        if (it == marketSnapshot.quotes.end()) {
+            lines << tr("%1 — unavailable").arg(pair);
+        } else {
+            const auto& quote = it->second;
+            const QString provenance = quote.source == "reference"
+                ? tr("reference (unverified)")
+                : tr("reported settlement (unverified), %1 claimed trades")
+                    .arg(static_cast<qlonglong>(quote.tradeCount));
+            lines << tr("%1: %2 — %3").arg(pair,
+                QString::fromStdString(quote.price), provenance);
+        }
+    }
+    marketPrices->setText(lines.join(QLatin1Char('\n')));
+    const QString timestamp = QDateTime::fromSecsSinceEpoch(marketSnapshot.asOf, Qt::UTC).toString(Qt::ISODate);
+    marketStatus->setText(state == tri_market::Status::Stale
+        ? tr("STALE — as of %1. Not a live quote; imported data only.").arg(timestamp)
+        : tr("As of %1. Imported data only; not independently verified.").arg(timestamp));
+}

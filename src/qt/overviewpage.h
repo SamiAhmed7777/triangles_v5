@@ -2,9 +2,11 @@
 #define OVERVIEWPAGE_H
 
 #include <QWidget>
+#include "market_snapshot.h"
 
 QT_BEGIN_NAMESPACE
 class QModelIndex;
+class QLabel;
 QT_END_NAMESPACE
 
 namespace Ui {
@@ -44,12 +46,17 @@ private:
     qint64 currentUnconfirmedBalance;
     qint64 currentImmatureBalance;
     bool walletTransactionSyncing;
+    tri_market::Snapshot marketSnapshot;
+    QLabel *marketStatus;
+    QLabel *marketPrices;
 
     TxViewDelegate *txdelegate;
     TransactionFilterProxy *filter;
 
 private slots:
     void updateDisplayUnit();
+    void importMarketSnapshot();
+    void refreshMarketPrices();
     void handleTransactionClicked(const QModelIndex &index);
 };
 
