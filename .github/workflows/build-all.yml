@@ -457,12 +457,8 @@ jobs:
           test -s dist/tri-update-coordinator.exe
           cp contrib/tri-update-verifier/target/release/tri-update-verifier.exe dist/
           test -s dist/tri-update-verifier.exe
-          if [ -f trust/triangles_v5-update-root.json ]; then
-            mkdir -p dist/trust
-            cp trust/triangles_v5-update-root.json dist/trust/
-          else
-            echo "Classic production trust root absent: the built-in updater remains disabled."
-          fi
+          mkdir -p dist/trust
+          cp trust/triangles_v5-update-root.json dist/trust/
           windeployqt dist/triangles-qt.exe || true
 
           # Copy ALL runtime DLLs the binary needs
@@ -533,6 +529,8 @@ jobs:
           Compress-Archive -Path dist/* -DestinationPath "Cryptographic-Triangles-${env:VERSION}-win-x64.zip" -Force
           echo "Created Cryptographic-Triangles-${env:VERSION}-win-x64.zip"
           Get-Item "Cryptographic-Triangles-${env:VERSION}-win-x64.zip"
+          python tests/update_tuf/check_package.py windows "Cryptographic-Triangles-${env:VERSION}-win-x64.zip"
+          if ($LASTEXITCODE -ne 0) { throw 'Portable updater acceptance failed' }
 
       - name: Upload artifact (portable zip)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -610,6 +608,8 @@ jobs:
           if ($p.ExitCode -ne 0) { throw 'Exact package extraction refused' }
           python contrib/nsis/generate-managed-inventory.py --installer $installer --stage $stage --output "$installer.managed.json"
           if ($LASTEXITCODE -ne 0) { throw 'Managed inventory generation failed' }
+          python tests/update_tuf/check_package.py windows "$stage" --inventory "$installer.managed.json"
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS updater acceptance failed' }
       - name: Upload installer and exact managed inventory
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -825,6 +825,9 @@ jobs:
       - name: Strip binary
         run: strip --strip-all build/bin/triangles-qt
 
+      - name: Test updater package acceptance
+        run: python3 tests/update_tuf/test_package.py
+
       - name: Build .deb package (fully self-contained)
         run: |
           set -euo pipefail
@@ -851,11 +854,7 @@ jobs:
 
           cp build/bin/triangles-qt ${PKG}/usr/lib/cryptographic-triangles/
           install -m 0755 contrib/tri-update-verifier/target/release/tri-update-verifier "${PKG}/usr/lib/cryptographic-triangles/tri-update-verifier"
-          if [ -f trust/triangles_v5-update-root.json ]; then
-            install -D -m 0644 trust/triangles_v5-update-root.json "${PKG}/usr/lib/cryptographic-triangles/trust/triangles_v5-update-root.json"
-          else
-            echo "Classic production trust root absent: the built-in updater remains disabled."
-          fi
+          install -D -m 0644 trust/triangles_v5-update-root.json "${PKG}/usr/lib/cryptographic-triangles/trust/triangles_v5-update-root.json"
           cp tor-extract/tor/tor ${PKG}/usr/lib/cryptographic-triangles/tor/
           chmod +x ${PKG}/usr/lib/cryptographic-triangles/tor/tor
           [ -d tor-extract/data ] && cp -r tor-extract/data ${PKG}/usr/lib/cryptographic-triangles/tor/data
@@ -912,6 +911,9 @@ jobs:
           sed -i 's/^          //' ${PKG}/DEBIAN/control
 
           dpkg-deb --build ${PKG}
+          stage=$(mktemp -d)
+          dpkg-deb -x "${PKG}.deb" "$stage"
+          python3 tests/update_tuf/check_package.py linux "$stage/usr/lib/cryptographic-triangles"
 
       - name: Upload .deb
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -1175,12 +1177,8 @@ jobs:
           APP=$(find build/bin -name "*.app" -maxdepth 1 | head -1)
           test -n "$APP"
           install -m 0755 contrib/tri-update-verifier/target/release/tri-update-verifier "$APP/Contents/MacOS/tri-update-verifier"
-          if [ -f trust/triangles_v5-update-root.json ]; then
-            mkdir -p "$APP/Contents/MacOS/trust"
-            install -m 0644 trust/triangles_v5-update-root.json "$APP/Contents/MacOS/trust/triangles_v5-update-root.json"
-          else
-            echo "Classic production trust root absent: the built-in updater remains disabled."
-          fi
+          mkdir -p "$APP/Contents/MacOS/trust"
+          install -m 0644 trust/triangles_v5-update-root.json "$APP/Contents/MacOS/trust/triangles_v5-update-root.json"
 
       - name: Create DMG
         run: |
@@ -1192,6 +1190,10 @@ jobs:
             -srcfolder dmg_contents \
             -ov -format UDZO \
             "Cryptographic-Triangles-v${VERSION}-macos-arm64.dmg"
+          mount=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "Cryptographic-Triangles-v${VERSION}-macos-arm64.dmg"
+          trap 'hdiutil detach "$mount"' EXIT
+          python3 tests/update_tuf/check_package.py macos "$mount/$(basename "$APP")/Contents/MacOS"
 
       - name: Upload DMG
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

@@ -1,3 +1,6 @@
 
 # Synthetic TUF fixtures must stay byte-identical across platforms (signatures + SHA256)
 tests/update_tuf/fixtures/** -text
+
+# The reviewed production root must survive Windows autocrlf unchanged.
+trust/triangles_v5-update-root.json -text
